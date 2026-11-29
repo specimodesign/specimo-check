@@ -12,18 +12,20 @@ import { renderMarkdown } from '../src/report.js';
 import { applyPolicy, exitCodeFor, gitContext } from '../src/run.js';
 
 const BIN = fileURLToPath(new URL('../bin/specimo-check.js', import.meta.url));
-const DESIGN = `<!doctype html><style>:root{--space-4:16px;--brand:#5b4cff}body{margin:0;font:16px/24px Arial}main{padding:24px}
+const DESIGN = `<!doctype html><html lang="en"><title>Checkout</title><style>:root{--space-4:16px;--brand:#5b4cff}body{margin:0;font:16px/24px Arial}main{padding:24px}
 .pay{padding:var(--space-4);background:var(--brand);color:#fff;border:0;border-radius:8px}</style>
 <main><h1 data-specimo-id="title">Checkout</h1><button class="pay" data-specimo-id="pay">Pay now</button></main>`;
 
 const CART_CSS = '<style>body{margin:0;font:16px/24px Arial}main{padding:24px}li{padding:8px}p{color:#555}</style>';
-const cartPage = (state, data) => `<!doctype html>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1>${state === 'empty' ? '<p>Your cart is empty.</p>' : state === 'loading' ? '<p>Loading…</p>' : data === 'many' ? '<ul><li>A</li><li>B</li><li>C</li><li>D</li></ul>' : '<ul><li>Apple</li><li>Pear</li></ul>'}</main>`;
+const cartPage = (state, data) => `<!doctype html><html lang="en"><title>Cart</title>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1>${state === 'empty' ? '<p>Your cart is empty.</p>' : state === 'loading' ? '<p>Loading…</p>' : data === 'many' ? '<ul><li>A</li><li>B</li><li>C</li><li>D</li></ul>' : '<ul><li>Apple</li><li>Pear</li></ul>'}</main>`;
 // The "real app": renders from /api/cart, which only the adapter's mocks can answer.
-const CART_APP = `<!doctype html>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1><p id="s">Loading…</p></main><script>
+const CART_APP = `<!doctype html><html lang="en"><title>Cart</title>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1><p id="s">Loading…</p></main><script>
 fetch('/api/cart').then(r => r.json()).then(d => { const m = document.querySelector('main'); document.getElementById('s').remove();
   if (!d.items) { m.insertAdjacentHTML('beforeend', '<p>Could not load.</p>'); return; }
   m.insertAdjacentHTML('beforeend', d.items.length ? '<ul>' + d.items.map(i => '<li>' + i.name + '</li>').join('') + '</ul>' : '<p>Your cart is empty.</p>'); });
 </script>`;
+const A11Y_DESIGN = `<!doctype html><html lang="en"><title>x</title><style>body{margin:0;font:16px Arial}</style><main><h1 data-specimo-id="title">Checkout</h1><img data-specimo-id="logo" alt="Acme" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"><button data-specimo-id="close" aria-label="Close">×</button></main></html>`;
+const A11Y_APP = A11Y_DESIGN.replace(' alt="Acme"', '').replace(' aria-label="Close">×', '>');
 let apiSrv, appSrv, refSrv, apiUrl, appUrl, refUrl, posted, uploads, appHtml;
 const listen = (handler) => new Promise((resolve) => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => resolve(s)); });
 const urlOf = (s) => `http://127.0.0.1:${s.address().port}`;
@@ -32,7 +34,7 @@ before(async () => {
   refSrv = await listen((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/render/cart') return res.writeHead(200, { 'content-type': 'text/html' }).end(cartPage(u.searchParams.get('state'), u.searchParams.get('data')));
-    res.writeHead(200, { 'content-type': 'text/html' }).end(DESIGN);
+    res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__a11y ? A11Y_DESIGN : DESIGN);
   });
   appSrv = await listen((req, res) => {
     if (req.url.startsWith('/checkout')) return res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml);
@@ -249,4 +251,21 @@ test('adapters: a failing scenario is infra (exit 2); a state the design lacks i
   r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { screens: { cart: { adapter: './nope.mjs' } } } } });
   assert.equal(r.code, 2);
   assert.match(posted[0].results.find((x) => x.category === 'infra').findings[0].message, /Couldn't load the adapter \.\/nope\.mjs/);
+});
+
+test('accessibility: a regression against the design (missing alt, unnamed button) is reported; the design\'s own issues are not regressions', async () => {
+  // The design: an image with alt text and a labelled icon button. The app drops both.
+  globalThis.__a11y = true;
+  appHtml = A11Y_APP;
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  globalThis.__a11y = undefined;
+  assert.equal(r.code, 0, r.err);
+  const a = posted[0].results.find((x) => x.category === 'a11y');
+  assert.ok(a, JSON.stringify(posted[0].results.map((x) => x.category)));
+  const rules = a.findings.map((f) => f.property);
+  assert.ok(rules.includes('image-alt'), rules.join());
+  assert.ok(a.findings.find((f) => f.property === 'image-alt').message.includes('the approved design passes this'));
+  assert.ok(rules.includes('accessible-name') || rules.includes('button-name'), rules.join());
+  assert.equal(a.severity, 'warning', 'capped by the default policy');
+  assert.match(r.summary, /catch only part of WCAG/);
 });

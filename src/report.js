@@ -33,6 +33,7 @@ export function renderMarkdown(r) {
     lines.push('');
   }
   if (r.runUrl) lines.push(`Screen names link to their Shipped tab in Specimo, where designers can accept or flag each difference.`, '');
+  if (r.results.some((x) => x.category === 'a11y')) lines.push('Accessibility findings come from automated checks (axe-core), which catch only part of WCAG; keyboard and screen-reader testing still matter.', '');
   lines.push(r.exitCode === 2 ? 'The check could not run completely: fix the setup above, it is never counted as a pass.' : r.exitCode === 1 ? 'Blocking findings: fix them, or ask a designer to accept the deviation in Specimo.' : 'No blocking findings.');
   return lines.join('\n');
 }

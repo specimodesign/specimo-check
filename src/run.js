@@ -12,6 +12,7 @@ import { compareSnapshots, worstSeverity } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { renderMarkdown } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
+import { axeViolations, a11yFindings } from './a11y.js';
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
 export const DEFAULT_CHECKS = {
@@ -21,6 +22,8 @@ export const DEFAULT_CHECKS = {
   states: { severity: 'warning' },
   /** DSGN-199: a dark theme in the design that wasn't checked; viewports the design targets but the run skipped. */
   themes: { severity: 'warning' },
+  /** DSGN-195: axe-core on the app (regressions against the design called out) and lost accessible names. */
+  accessibility: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
@@ -234,7 +237,8 @@ export async function runCheck(o) {
               await settle(page, holding ? 500 : readyTimeout);
               const snap = await page.evaluate(collectInPage, { tokenVars });
               const png = await fullPageShot(page, vp.width);
-              return { snap, png };
+              const axe = checks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
+              return { snap, png, axe };
             };
             const shoot = async (url, what) => {
               const page = await ctx.newPage();
@@ -285,7 +289,11 @@ export async function runCheck(o) {
             // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
             const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances });
             const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: checks.parity.pixelTolerance });
-            const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id');
+            const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && f.category !== 'a11y');
+            if (checks.accessibility.severity !== 'off') {
+              const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), checks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+              if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
+            }
             if (px.mismatchRatio > checks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${checks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${checks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
             const vf = applyWaivers(applyPolicy(visualFindings, checks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
             if (checks.parity.severity !== 'off') {

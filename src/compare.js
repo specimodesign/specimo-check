@@ -156,6 +156,8 @@ export function compareSnapshots(o) {
       add(d, 'visibility', 'visible', 'hidden', { severity: d.id || IMPORTANT_ROLES.has(d.role) ? 'error' : 'warning', message: `${labelOf(d)} is hidden in the implementation` });
       continue;
     }
+    // DSGN-195: a name the design gives (button, link, field, image…) must survive into the app.
+    if (d.name && !i.name && IMPORTANT_ROLES.has(d.role)) findings.push({ id: `${keyOf(d)}|accessible-name`, element: labelOf(d), property: 'accessible-name', expected: d.name, actual: '(none)', severity: 'error', message: `${labelOf(d)} has no accessible name in the app (the design calls it "${d.name.slice(0, 60)}")`, category: 'a11y' });
     const ds = d.styles, is = i.styles;
     // Size (position depends on surrounding content; size is what the design fixes).
     for (const [prop, a, b] of [['width', d.rect.w, i.rect.w], ['height', d.rect.h, i.rect.h]]) {
