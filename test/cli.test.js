@@ -51,7 +51,7 @@ before(async () => {
     if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
       return json(200, {
         version: 'approved', modes: globalThis.__modes ?? [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4', value: '16px' }, { name: 'color.brand', type: 'color', cssVar: '--brand', value: '#5b4cff' }, { name: 'color.action', type: 'color', cssVar: '--action', value: 'var(--brand)' }],
-        screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, states: globalThis.__states ?? ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } },
+        screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, latestApproved: globalThis.__latest ?? 3, states: globalThis.__states ?? ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } },
           ...(globalThis.__cart ? [{ key: 'cart', name: 'Cart', route: '/cart', version: 2, states: ['default', 'empty', 'loading'], dataSets: [{ key: 'items', variants: ['typical', 'empty', 'many'] }], fixtures: { default: 'typical', empty: 'empty', loading: 'typical' }, reference: { url: `${refUrl}/render/cart` } }] : [])],
         data: { items: { typical: [{ name: 'Apple' }, { name: 'Pear' }], empty: [], many: [{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }] } },
         missing: [{ key: 'profile', reason: 'no_approved_version' }],
@@ -354,4 +354,24 @@ test('effectiveChecks: defaults ← repo ← screen, raised to the minimum', asy
   assert.equal(e.parity.raisedByProject, true);
   assert.equal(e.tokens.severity, 'warning', 'screen override off → raised to the minimum');
   assert.equal(e.accessibility.severity, 'warning', 'defaults kept');
+});
+
+test('drift: a pinned screen with a newer approved version is reported, the pins are stored, unpinned runs are quiet', async () => {
+  appHtml = DESIGN;
+  globalThis.__latest = 5;
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { screens: { checkout: { version: 3 } } } } });
+  assert.equal(r.code, 0, r.out);
+  let d = posted[0].results.find((x) => x.category === 'drift');
+  assert.ok(d, JSON.stringify(posted[0].results.map((x) => x.category)));
+  assert.equal(d.severity, 'warning');
+  assert.match(d.findings[0].message, /pinned to v3, but v5 is approved/);
+  assert.deepEqual(posted[0].policy.pins, { checkout: 3 });
+  // Made blocking for this screen: the run fails.
+  r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { screens: { checkout: { version: 3, checks: { drift: { severity: 'error' } } } } } } });
+  assert.equal(r.code, 1, r.out);
+  // Not pinned: the latest approved version is used, nothing to report.
+  r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  globalThis.__latest = undefined;
+  assert.ok(!posted[0].results.some((x) => x.category === 'drift'));
+  assert.equal(posted[0].policy.pins, undefined);
 });

@@ -30,6 +30,8 @@ export const DEFAULT_CHECKS = {
   copy: { severity: 'off' },
   /** DSGN-198: design-system components the app replaced with its own markup. */
   components: { severity: 'warning' },
+  /** DSGN-202: a screen pinned in .specimo.json has a newer approved version. */
+  drift: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
@@ -216,6 +218,15 @@ export async function runCheck(o) {
     const sev = explicit ? 'warning' : 'info';
     results.push({ screen: s.key, version: s.version, category: 'coverage', severity: sev, findings: [{ severity: sev, message: `Screen "${s.key}" has no route, so it wasn't checked: set one in Specimo or in .specimo.json → check.screens.${s.key}.route` }] });
   }
+  // DSGN-202: design drift — pinned builds stay reproducible, but say when the approved design has moved on.
+  for (const s of targets) {
+    const pin = pinned.get(s.key);
+    if (!pin || !s.latestApproved || s.latestApproved <= s.version) continue;
+    const ck = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
+    if (ck.drift?.severity === 'off') continue;
+    const sev = ck.drift?.severity ?? 'warning';
+    results.push({ screen: s.key, version: s.version, category: 'drift', severity: sev, findings: [{ id: `${s.key}|drift`, severity: sev, property: 'version', expected: `v${s.latestApproved}`, actual: `v${s.version}`, message: `Screen "${s.key}" is pinned to v${s.version}, but v${s.latestApproved} is approved. Update the code to v${s.latestApproved}, then set check.screens.${s.key}.version to ${s.latestApproved} in .specimo.json.` }] });
+  }
   targets = targets.filter((s) => routeOf(s));
   if (!targets.length && !results.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: 'No screens to check: give screens a route in Specimo, or list them with --screen' }] });
 
@@ -371,7 +382,7 @@ export async function runCheck(o) {
 
   async function finish() {
     const exitCode = exitCodeFor(results);
-    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && results.length && api.token) {
       try {
