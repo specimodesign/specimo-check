@@ -1,0 +1,161 @@
+// DSGN-182 · `specimo-check` end to end against a fake Specimo API and a local app: exit codes, warn-by-default policy,
+// infra errors never pass, uploads (run + images only for what needs attention), report files and the job summary.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { renderMarkdown } from '../src/report.js';
+import { applyPolicy, exitCodeFor, gitContext } from '../src/run.js';
+
+const BIN = fileURLToPath(new URL('../bin/specimo-check.js', import.meta.url));
+const DESIGN = `<!doctype html><style>:root{--space-4:16px;--brand:#5b4cff}body{margin:0;font:16px/24px Arial}main{padding:24px}
+.pay{padding:var(--space-4);background:var(--brand);color:#fff;border:0;border-radius:8px}</style>
+<main><h1 data-specimo-id="title">Checkout</h1><button class="pay" data-specimo-id="pay">Pay now</button></main>`;
+
+let apiSrv, appSrv, refSrv, apiUrl, appUrl, refUrl, posted, uploads, appHtml;
+const listen = (handler) => new Promise((resolve) => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => resolve(s)); });
+const urlOf = (s) => `http://127.0.0.1:${s.address().port}`;
+
+before(async () => {
+  refSrv = await listen((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(DESIGN));
+  appSrv = await listen((req, res) => (req.url.startsWith('/checkout') ? res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml) : res.writeHead(404).end('nope')));
+  apiSrv = await listen(async (req, res) => {
+    const json = (code, body) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (req.headers.authorization !== 'Bearer adp_test') return json(401, { message: 'bad token' });
+    let body = '';
+    for await (const c of req) body += c;
+    if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test' });
+    if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
+      return json(200, {
+        version: 'approved', modes: [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4' }, { name: 'color.brand', type: 'color', cssVar: '--brand' }],
+        screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, states: ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } }],
+        missing: [{ key: 'profile', reason: 'no_approved_version' }],
+        waivers: globalThis.__waivers ?? [],
+      });
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/projects/p1/parity/runs') {
+      posted.push(JSON.parse(body));
+      const r = posted.at(-1);
+      return json(201, { id: `run${posted.length}`, status: 'x', results: r.results.map((_, i) => ({ id: `res${i}` })) });
+    }
+    if (req.method === 'PUT' && /\/parity\/results\/res\d+\/images\/(expected|actual|diff)$/.test(req.url)) {
+      uploads.push(req.url.split('/').slice(-3).join('/'));
+      return json(200, { ok: true });
+    }
+    json(404, { message: 'not found' });
+  });
+  [apiUrl, appUrl, refUrl] = [urlOf(apiSrv), urlOf(appSrv), urlOf(refSrv)];
+});
+after(() => [apiSrv, appSrv, refSrv].forEach((s) => s?.close()));
+
+function run(args, { config = {}, env = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'specimo-check-'));
+  fs.writeFileSync(path.join(dir, '.specimo.json'), JSON.stringify({ api: apiUrl, project: 'Shop', ...config }));
+  const summary = path.join(dir, 'summary.md');
+  posted = [];
+  uploads = [];
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [BIN, ...args], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), process.platform === 'darwin' ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright'), SPECIMO_TOKEN: 'adp_test', GITHUB_STEP_SUMMARY: summary, GITHUB_REPOSITORY: 'acme/web', GITHUB_REF: 'refs/pull/9/merge', GITHUB_SHA: 'abc1234def', ...env } });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => resolve({ code, out, err, dir, summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '' }));
+  });
+}
+
+test('the app matches the design: exit 0, passed, no images uploaded, summary written', async () => {
+  appHtml = DESIGN;
+  const r = await run(['--base-url', appUrl]);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(posted.length, 1);
+  const run1 = posted[0];
+  assert.equal(run1.repo, 'acme/web');
+  assert.equal(run1.prNumber, 9);
+  assert.equal(run1.commitSha, 'abc1234def');
+  const visual = run1.results.find((x) => x.category === 'visual');
+  assert.equal(visual.screen, 'checkout');
+  assert.equal(visual.version, 3);
+  assert.equal(visual.severity, 'info');
+  assert.equal(visual.mismatchRatio, 0);
+  assert.deepEqual(visual.findings, []);
+  assert.ok(run1.results.some((x) => x.screen === 'settings' && x.category === 'coverage' && x.severity === 'info' && /no route/.test(x.findings[0].message)), 'unrouted screens are reported, not silently skipped');
+  assert.ok(!run1.results.some((x) => x.screen === 'profile'), 'drafts are not checked yet');
+  assert.deepEqual(uploads, []);
+  assert.match(r.summary, /## Specimo shipped parity: Passed/);
+  assert.match(r.summary, /\| \[checkout\]\(https:\/\/specimo\.test\/projects\/p1\/screens\/checkout\?mode=shipped\) \| matches the design \|/);
+  assert.ok(fs.existsSync(path.join(r.dir, 'specimo-report', 'report.json')));
+});
+
+test('a missing button is a warning by default (exit 0) and blocking when the policy says error (exit 1); images uploaded', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  assert.equal(r.code, 0, r.out + r.err);
+  let visual = posted[0].results.find((x) => x.category === 'visual');
+  assert.equal(visual.severity, 'warning');
+  assert.ok(visual.findings.some((f) => f.property === 'presence' && /\[pay\]/.test(f.element) && f.severity === 'warning'));
+  const vi = posted[0].results.findIndex((x) => x.category === 'visual');
+  assert.deepEqual(uploads.sort(), [`res${vi}/images/actual`, `res${vi}/images/diff`, `res${vi}/images/expected`]);
+  r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { parity: { severity: 'error' } } } } });
+  assert.equal(r.code, 1);
+  visual = posted[0].results.find((x) => x.category === 'visual');
+  assert.equal(visual.severity, 'error');
+  assert.match(r.out, /Blocking findings/);
+  assert.match(r.out, /button “Pay now” \[pay\] is in the design but not in the implementation/);
+});
+
+test('an accepted deviation (waiver from Specimo) no longer blocks: reported as accepted info', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  globalThis.__waivers = [{ screen: 'checkout', fingerprint: 'v3|default||light|desktop|visual|*' }];
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { parity: { severity: 'error' } } } } });
+  globalThis.__waivers = undefined;
+  assert.equal(r.code, 0, r.out + r.err);
+  const visual = posted[0].results.find((x) => x.category === 'visual');
+  assert.equal(visual.severity, 'info');
+  assert.ok(visual.findings.every((f) => f.accepted && f.severity === 'info'));
+});
+
+test('the app is down: infra error, exit 2, never a pass', async () => {
+  const r = await run(['--base-url', 'http://127.0.0.1:9', '--screen', 'checkout']);
+  assert.equal(r.code, 2, r.out + r.err);
+  const infra = posted[0].results.find((x) => x.category === 'infra');
+  assert.equal(infra.severity, 'error');
+  assert.match(infra.findings[0].message, /Couldn't load the app/);
+  assert.match(r.summary, /could not run/);
+});
+
+test('setup errors: no token, no base URL, rejected token → exit 2 with a clear message', async () => {
+  let r = await run([], { env: { SPECIMO_TOKEN: '' } });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /no token/);
+  r = await run([]);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /--base-url/);
+  r = await run(['--base-url', appUrl], { env: { SPECIMO_TOKEN: 'adp_wrong' } });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /rejected/);
+});
+
+test('--no-upload keeps results local; dark theme and mobile viewport scenarios', async () => {
+  appHtml = DESIGN;
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout', '--no-upload', '--viewport', 'mobile', '--theme', 'dark', '--json']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(posted.length, 0);
+  const rep = JSON.parse(r.out);
+  assert.deepEqual(rep.results.find((x) => x.category === 'visual').scenario, { state: 'default', theme: 'dark', viewport: 'mobile', width: 390, height: 844 });
+});
+
+test('policy, exit codes, git context and markdown helpers', () => {
+  const f = [{ severity: 'error' }, { severity: 'info' }];
+  assert.deepEqual(applyPolicy(f, 'warning').map((x) => x.severity), ['warning', 'info']);
+  assert.deepEqual(applyPolicy(f, 'off'), []);
+  assert.equal(exitCodeFor([{ category: 'visual', severity: 'error' }, { category: 'infra', severity: 'error' }]), 2);
+  assert.equal(exitCodeFor([{ category: 'visual', severity: 'warning' }]), 0);
+  assert.equal(gitContext({ CI_PROJECT_PATH: 'g/p', CI_MERGE_REQUEST_IID: '4', CI_COMMIT_SHA: 'ff00ff0' }).prNumber, 4);
+  const md = renderMarkdown({ status: 'failed', exitCode: 1, results: [{ screen: 'a|b', severity: 'error', category: 'visual', scenario: { viewport: 'desktop', theme: 'light' }, findings: [{ severity: 'error', element: 'button', message: 'x | y' }] }] });
+  assert.match(md, /a\\\|b/);
+  assert.match(md, /x \\\| y \(desktop\/light\)/);
+});

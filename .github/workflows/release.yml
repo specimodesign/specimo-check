@@ -1,0 +1,28 @@
+# Publishes to npm when a version tag (v1.2.3) is pushed, using npm trusted publishing (OIDC):
+# no npm token is stored anywhere, and every release gets a provenance attestation.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm install -g npm@latest
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium-headless-shell
+      - run: npm test
+      - run: npm publish
