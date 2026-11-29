@@ -498,3 +498,29 @@ test('agents: the block is capped and points at the report artifact', async () =
   assert.ok(Buffer.byteLength(small) < 5000, String(Buffer.byteLength(small)));
   assert.ok((small.match(/^- \[visual/gm) ?? []).length > 10, 'fills up to the cap');
 });
+
+test('--affected with the import graph: a shared component picks only the screen whose route file imports it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  appHtml = DESIGN;
+  globalThis.__cart = true;
+  const setup = (dir) => {
+    const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    const w = (f, c) => { fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), c); };
+    w('src/app/checkout/page.tsx', "import { Button } from '../../components/Button';\nexport default Button;");
+    w('src/app/cart/page.tsx', 'export default 1;');
+    w('src/components/Button.tsx', 'export const Button = 1;');
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'feat');
+    w('src/components/Button.tsx', 'export const Button = 2;');
+    git('commit', '-qam', 'change');
+  };
+  const r = await run(['--base-url', appUrl, '--affected', '--base', 'main'], { config: { check: { affected: { graph: true } } }, setup });
+  globalThis.__cart = undefined;
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /Import graph: \d+ files/);
+  assert.deepEqual(Object.keys(posted[0].policy.selection.screens), ['checkout']);
+  assert.match(posted[0].policy.selection.screens.checkout[0], /Button\.tsx is imported by src\/app\/checkout\/page\.tsx/);
+  assert.ok(!posted[0].results.some((x) => x.screen === 'cart' && x.category === 'visual'));
+});

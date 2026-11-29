@@ -11,6 +11,7 @@ import { collectInPage } from './collect.js';
 import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { selectAffected } from './affected.js';
+import { buildImportGraph } from './graph.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
 import { axeViolations, a11yFindings } from './a11y.js';
@@ -225,7 +226,13 @@ export async function runCheck(o) {
   let targets = bundle.screens.filter((s) => (explicit ? o.screens.includes(s.key) : true));
   // DSGN-203: --affected narrows the run to screens the change can have touched, or explains the full run.
   if (o.affected && !explicit) {
-    selection = selectAffected({ ...o.affected, screens: targets, cfg, affectedCfg: o.affected.config ?? {}, routeOf });
+    const acfg = o.affected.config ?? {};
+    let graph = null;
+    if (acfg.graph && o.affected.changed) {
+      graph = buildImportGraph(o.configDir ?? process.cwd(), { cacheFile: o.bundleCache ? path.join(path.dirname(path.resolve(o.bundleCache)), 'import-graph.json') : path.join(o.configDir ?? process.cwd(), 'node_modules/.cache/specimo/import-graph.json') });
+      log(`Import graph: ${graph.files.size} files in ${graph.ms} ms${graph.unresolved.length ? `, ${graph.unresolved.length} unresolved import(s)` : ''}`);
+    }
+    selection = selectAffected({ ...o.affected, screens: targets, cfg, affectedCfg: acfg, routeOf, graph });
     if (selection.mode === 'affected') targets = targets.filter((s) => selection.screens[s.key]);
     log(selection.mode === 'full' ? `Affected screens: checking all, because ${selection.reason}` : `Affected screens: ${Object.keys(selection.screens).length ? Object.entries(selection.screens).map(([k, w]) => `${k} (${w[0]})`).join(', ') : 'none'}${selection.ignored ? ` · ${selection.ignored} changed file(s) can't affect the UI` : ''}`);
   }

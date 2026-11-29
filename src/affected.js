@@ -10,6 +10,7 @@
  * or when the pull request names it (`design:<key>`), or its approved design changed after the base commit.
  */
 import { execFileSync } from 'node:child_process';
+import { importersOf } from './graph.js';
 import path from 'node:path';
 
 /** Inputs every screen depends on: a change here means a full run. Extend with `check.affected.global`. */
@@ -73,7 +74,7 @@ export function referencedKeys(text) {
  * Pure selection. `changed` are paths relative to the folder of .specimo.json (null = unknown).
  * @returns {{ mode: 'affected'|'full', reason?: string, base?: string, changed: number, screens: Record<string, string[]>, ignored: number }}
  */
-export function selectAffected({ changed, error, base, baseDate, prText, screens, cfg = {}, affectedCfg = {}, routeOf = (s) => s.route }) {
+export function selectAffected({ changed, error, base, baseDate, prText, screens, cfg = {}, affectedCfg = {}, routeOf = (s) => s.route, graph = null }) {
   const out = { mode: 'affected', base, changed: changed?.length ?? 0, screens: {}, ignored: 0 };
   const full = (reason) => ({ ...out, mode: 'full', reason, screens: Object.fromEntries(screens.map((s) => [s.key, ['full run']])) });
   if (!changed) return full(error ?? `couldn't list the files changed since ${base}`);
@@ -94,6 +95,32 @@ export function selectAffected({ changed, error, base, baseDate, prText, screens
       if (fr && routeOf(s) && routeMatches(fr, routeOf(s))) { add(s.key, `${file} serves ${routeOf(s)}`); owned = true; }
     }
     if (!owned) unowned.push(file);
+  }
+  // DSGN-213: with the import graph, a shared file selects the screens whose route files (or adapters, or paths) import
+  // it, directly or through other files. An incomplete graph never narrows the run.
+  if (unowned.length && graph) {
+    if (graph.tooBig) return full(`the repository has too many files for the import graph (check.affected.graph); checked everything`);
+    if (graph.unresolved.length) {
+      const u = graph.unresolved[0];
+      return full(`the import graph is incomplete: "${u.spec}" in ${u.from} doesn't resolve${graph.unresolved.length > 1 ? ` (and ${graph.unresolved.length - 1} more)` : ''}. Add the alias to tsconfig paths, or the file to check.affected.ignore`);
+    }
+    const rootsOf = new Map();
+    const addRoot = (file, key) => { if (!rootsOf.has(file)) rootsOf.set(file, new Set()); rootsOf.get(file).add(key); };
+    for (const f of graph.files) {
+      const fr = routeOfFile(f);
+      for (const s of screens) {
+        const sc = cfg[s.key] ?? {};
+        if (fr && routeOf(s) && routeMatches(fr, routeOf(s))) addRoot(f, s.key);
+        if (sc.paths?.length && anyMatch(sc.paths, f)) addRoot(f, s.key);
+        if (sc.adapter && path.posix.normalize(sc.adapter.replace(/^\.\//, '')) === f) addRoot(f, s.key);
+      }
+    }
+    for (const file of [...unowned]) {
+      let hit = false;
+      for (const imp of importersOf(graph, file)) for (const key of rootsOf.get(imp) ?? []) { add(key, `${file} is imported by ${imp}`); hit = true; }
+      if (hit) unowned.splice(unowned.indexOf(file), 1);
+    }
+    if (unowned.length) return full(`${unowned.slice(0, 3).join(', ')}${unowned.length > 3 ? ` and ${unowned.length - 3} more` : ''} ${unowned.length === 1 ? "isn't" : "aren't"} imported by any screen's route file. Add ${unowned.length === 1 ? 'it' : 'them'} to check.screens.<key>.paths, check.affected.global or check.affected.ignore`);
   }
   if (unowned.length) return full(`${unowned.slice(0, 3).join(', ')}${unowned.length > 3 ? ` and ${unowned.length - 3} more` : ''} ${unowned.length === 1 ? "doesn't" : "don't"} belong to a screen (shared code?). Add ${unowned.length === 1 ? 'it' : 'them'} to check.screens.<key>.paths, check.affected.global or check.affected.ignore`);
   for (const key of referencedKeys(prText)) if (screens.some((s) => s.key === key)) add(key, `the pull request names design:${key}`);
