@@ -545,7 +545,8 @@ test('DSGN-217: per-component overrides — ignore a property, raise or lower a 
   assert.equal(r.code, 0, r.out + r.err);
   const visual = posted[0].results.find((x) => x.category === 'visual');
   assert.ok(!visual.findings.some((x) => /^padding/.test(x.property ?? '')), JSON.stringify(visual.findings.map((x) => x.property)));
-  assert.deepEqual(posted[0].policy.components, { button: { ignore: ['padding*'] } });
+  assert.deepEqual(posted[0].policy.componentOverrides, { button: { ignore: ['padding*'] } });
+  assert.equal(posted[0].policy.components.severity, 'warning', 'the components check keeps its own entry');
 });
 
 test('DSGN-221: an app API call no mock handled is listed (or blocked in strict mode); mocked calls are not', async () => {

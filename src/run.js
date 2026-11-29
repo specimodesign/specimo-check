@@ -480,7 +480,7 @@ export async function runCheck(o) {
     const exitCode = exitCodeFor(results);
     // DSGN-223: the fix prompt travels with each result, so the API stores and the CI log prints the same text.
     for (const r of results) if (!r.fixPrompt && r.severity !== 'info' && r.category !== 'infra') { const fp = fixPromptFor(r.screen, r.version, r); if (fp) r.fixPrompt = fp; }
-    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(Object.keys(o.componentConfig ?? {}).length ? { components: o.componentConfig } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(Object.keys(o.componentConfig ?? {}).length ? { componentOverrides: o.componentConfig } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && (results.length || o.shard) && api.token) {
       try {
