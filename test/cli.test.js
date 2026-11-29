@@ -461,3 +461,40 @@ test('--all ignores check.only and --affected', async () => {
   assert.ok(posted[0].results.some((x) => x.screen === 'checkout' && x.category === 'visual'));
   assert.ok(!/Affected screens/.test(r.out));
 });
+
+test('agents: a blocking run prints every blocking finding and the fix prompt in the log; summary keeps it collapsed', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { parity: { severity: 'error' } } } } });
+  assert.equal(r.code, 1);
+  assert.match(r.out, /## For coding agents: blocking differences/);
+  assert.match(r.out, /\[visual · default, desktop, light\] button “Pay now”/);
+  assert.match(r.out, /Fix prompt \(visual · default, desktop, light\):\n```text\nThe implemented screen "checkout" doesn't match/);
+  assert.match(r.out, /get_parity_results/);
+  assert.match(r.summary, /<details><summary>For coding agents/);
+  const visual = posted[0].results.find((x) => x.category === 'visual');
+  assert.match(visual.fixPrompt, /Call get_approved_screen with screen "checkout"/, 'the API stores the same prompt');
+  // Accepted by a designer: nothing blocks, no agent block.
+  globalThis.__waivers = [{ screen: 'checkout', fingerprint: 'v3|default||light|desktop|visual|*' }];
+  r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { parity: { severity: 'error' } } } } });
+  globalThis.__waivers = undefined;
+  assert.equal(r.code, 0);
+  assert.doesNotMatch(r.out, /For coding agents/);
+});
+
+test('agents: the app is down → the block names the setup problem and how to fix it', async () => {
+  const r = await run(['--base-url', 'http://127.0.0.1:9', '--screen', 'checkout']);
+  assert.equal(r.code, 2);
+  assert.match(r.out, /## For coding agents: the check could not run/);
+  assert.match(r.out, /Start the app before the check/);
+});
+
+test('agents: the block is capped and points at the report artifact', async () => {
+  const { renderAgentBlock } = await import('../src/report.js');
+  const findings = Array.from({ length: 300 }, (_, i) => ({ severity: 'error', element: `el-${i}`, property: 'padding', expected: '16px', actual: '12px', message: 'padding differs' }));
+  const out = renderAgentBlock({ exitCode: 1, results: [{ screen: 's', version: 1, category: 'visual', severity: 'error', scenario: { state: 'default', viewport: 'desktop', theme: 'light' }, findings }] }, { maxFindings: 50 });
+  assert.equal((out.match(/^- \[visual/gm) ?? []).length, 50);
+  assert.match(out, /250 more blocking findings not shown: see specimo-report\/report\.json/);
+  const small = renderAgentBlock({ exitCode: 1, results: [{ screen: 's', version: 1, category: 'visual', severity: 'error', scenario: { state: 'default', viewport: 'desktop', theme: 'light' }, findings }] }, { maxBytes: 4000 });
+  assert.ok(Buffer.byteLength(small) < 5000, String(Buffer.byteLength(small)));
+  assert.ok((small.match(/^- \[visual/gm) ?? []).length > 10, 'fills up to the cap');
+});

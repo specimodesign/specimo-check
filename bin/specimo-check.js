@@ -145,6 +145,6 @@ const report = await runCheck({
   log: opt.json ? () => undefined : (s) => process.stdout.write(`${s}\n`),
 });
 // Exit only once stdout is flushed: a pipe (CI, `| jq`) would otherwise get a truncated report.
-const text = opt.json ? `${JSON.stringify({ ...report, markdown: undefined }, null, 2)}\n` : `\n${report.markdown}\n`;
+const text = opt.json ? `${JSON.stringify({ ...report, markdown: undefined, logText: undefined }, null, 2)}\n` : `\n${report.logText ?? report.markdown}\n`;
 process.exitCode = report.exitCode;
 process.stdout.write(text, () => process.exit(report.exitCode));

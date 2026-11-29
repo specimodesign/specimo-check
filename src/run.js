@@ -11,7 +11,7 @@ import { collectInPage } from './collect.js';
 import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { selectAffected } from './affected.js';
-import { renderMarkdown } from './report.js';
+import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
 import { axeViolations, a11yFindings } from './a11y.js';
 
@@ -428,6 +428,8 @@ export async function runCheck(o) {
 
   async function finish() {
     const exitCode = exitCodeFor(results);
+    // DSGN-223: the fix prompt travels with each result, so the API stores and the CI log prints the same text.
+    for (const r of results) if (!r.fixPrompt && r.severity !== 'info' && r.category !== 'infra') { const fp = fixPromptFor(r.screen, r.version, r); if (fp) r.fixPrompt = fp; }
     const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && (results.length || o.shard) && api.token) {
@@ -446,7 +448,11 @@ export async function runCheck(o) {
     }
     const report = { status: statusOf(results), exitCode, selection, runId: uploaded?.id ?? null, runUrl: uploaded && o.appUrl ? `${o.appUrl.replace(/\/+$/, '')}/projects/${o.project}/screens` : null, ...run };
     const screenUrl = uploaded && o.appUrl ? (key) => `${o.appUrl.replace(/\/+$/, '')}/projects/${o.project}/screens/${encodeURIComponent(key)}?mode=shipped` : null;
-    const md = renderMarkdown({ ...report, screenUrl: screenUrl && ((k) => (k === '*' ? report.runUrl : screenUrl(k))) });
+    const table = renderMarkdown({ ...report, screenUrl: screenUrl && ((k) => (k === '*' ? report.runUrl : screenUrl(k))) });
+    const agent = renderAgentBlock(report);
+    // The job summary and report.md keep the short table first, the agent block collapsed; the log prints it in full.
+    const md = agent ? `${table}\n\n<details><summary>For coding agents: findings and fix prompts</summary>\n\n${agent}\n\n</details>\n` : table;
+    const logText = agent ? `${table}\n\n${agent}\n` : table;
     if (o.outDir) {
       fs.mkdirSync(o.outDir, { recursive: true });
       fs.writeFileSync(path.join(o.outDir, 'report.json'), JSON.stringify(report, null, 2));
@@ -455,7 +461,7 @@ export async function runCheck(o) {
     }
     const summaryFile = (o.env ?? process.env).GITHUB_STEP_SUMMARY;
     if (summaryFile) fs.appendFileSync(summaryFile, `${md}\n`);
-    return { ...report, markdown: md };
+    return { ...report, markdown: md, logText };
   }
 }
 
