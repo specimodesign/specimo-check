@@ -64,6 +64,9 @@ try {
 }
 
 const screenConfig = check.screens ?? {};
+// Plans that don't keep results in Specimo (Free) still get the full local report.
+const canUpload = who.features?.storeRuns !== false;
+if (!canUpload && !opt['no-upload'] && !opt.json) process.stdout.write('Note: results are not stored in Specimo on the Free plan; the full report is written locally. Upgrade to Pro to see runs on each screen\'s Shipped tab.\n');
 const report = await runCheck({
   api,
   appUrl: who.appUrl,
@@ -76,7 +79,7 @@ const report = await runCheck({
   checks: check.checks,
   screenConfig,
   version: opt.version,
-  upload: !opt['no-upload'],
+  upload: !opt['no-upload'] && canUpload,
   outDir: opt.out ?? check.out ?? 'specimo-report',
   readyTimeoutMs: check.readyTimeoutMs,
   runnerVersion: VERSION,

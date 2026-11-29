@@ -28,7 +28,7 @@ before(async () => {
     if (req.headers.authorization !== 'Bearer adp_test') return json(401, { message: 'bad token' });
     let body = '';
     for await (const c of req) body += c;
-    if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test' });
+    if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test', features: { storeRuns: !globalThis.__free } });
     if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
       return json(200, {
         version: 'approved', modes: [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4' }, { name: 'color.brand', type: 'color', cssVar: '--brand' }],
@@ -164,4 +164,15 @@ test('--json through a pipe is never truncated (stdout flushed before exit)', as
   appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
   const r = await run(['--base-url', appUrl, '--screen', 'checkout', '--json', '--no-upload', '--viewport', 'desktop', '--viewport', 'tablet', '--viewport', 'mobile', '--theme', 'light', '--theme', 'dark']);
   assert.doesNotThrow(() => JSON.parse(r.out), `parsable JSON of ${r.out.length} bytes`);
+});
+
+test('Free plan: nothing is uploaded, the local report is still written, with a note', async () => {
+  appHtml = DESIGN;
+  globalThis.__free = true;
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  globalThis.__free = undefined;
+  assert.equal(r.code, 0, r.err);
+  assert.equal(posted.length, 0);
+  assert.match(r.out, /not stored in Specimo on the Free plan/);
+  assert.ok(fs.existsSync(path.join(r.dir, 'specimo-report', 'report.md')));
 });
