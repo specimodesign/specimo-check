@@ -22,6 +22,11 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --viewport <name>    desktop | tablet | mobile (repeatable; default from .specimo.json or desktop)
   --theme <name>       light | dark (repeatable; default light)
   --version <v>        approved (default) | latest — compare with drafts under review
+  --all                Every approved screen with a route (ignores --affected and check.only; for nightly runs)
+  --workers <n>        Scenarios rendered in parallel, each in its own browser context (default: CPUs − 1, max 4)
+  --shard <i/n>        Check every n-th screen; shards of one CI run merge into one Specimo run
+  --shard-group <id>   Shared id of the shards (default: the CI run id)
+  --bundle-cache <f>   Reuse the approved-design download across jobs (file path)
   --affected           Only screens the changes can have touched (falls back to all, with the reason)
   --base <ref>         What --affected compares with (default: the PR's base branch, else origin/main)
   --out <dir>          Report folder (default specimo-report)
@@ -64,7 +69,7 @@ const { values: opt } = parseArgs({
   allowPositionals: true,
   options: {
     'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
-    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
+    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
     help: { type: 'boolean', short: 'h' }, 'show-version': { type: 'boolean', short: 'v' },
   },
 });
@@ -96,6 +101,18 @@ try {
 }
 
 const screenConfig = check.screens ?? {};
+// DSGN-205: sharding and parallel workers.
+let shard;
+if (opt.shard) {
+  const m = /^(\d+)\/(\d+)$/.exec(opt.shard);
+  if (!m || +m[1] < 1 || +m[1] > +m[2] || +m[2] > 64) die('--shard takes i/n, e.g. --shard 2/4 (n ≤ 64)');
+  const env = process.env;
+  const group = opt['shard-group'] || (env.GITHUB_RUN_ID ? `gh-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT ?? 1}` : env.CI_PIPELINE_ID ? `gl-${env.CI_PIPELINE_ID}` : null);
+  if (!group) die('--shard needs --shard-group <id> outside GitHub Actions and GitLab CI, so the shards can be merged into one run.');
+  shard = { index: +m[1], total: +m[2], group: group.slice(0, 120) };
+}
+const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+const workers = Math.max(1, Math.min(16, Number(opt.workers ?? check.workers) || Math.min(4, Math.max(1, cpus - 1))));
 // Plans that don't keep results in Specimo (Free) still get the full local report.
 const canUpload = who.features?.storeRuns !== false;
 if (!canUpload && !opt['no-upload'] && !opt.json) process.stdout.write('Note: results are not stored in Specimo on the Free plan; the full report is written locally. Upgrade to Pro to see runs on each screen\'s Shipped tab.\n');
@@ -105,7 +122,10 @@ const report = await runCheck({
   token,
   project: who.projectId,
   baseURL,
-  screens: opt.screen ?? (Object.keys(screenConfig).length && check.only ? Object.keys(screenConfig) : undefined),
+  screens: opt.screen ?? (!opt.all && Object.keys(screenConfig).length && check.only ? Object.keys(screenConfig) : undefined),
+  workers,
+  shard,
+  bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,
   themes: opt.theme ?? check.themes,
   checks: check.checks,
@@ -115,7 +135,7 @@ const report = await runCheck({
   upload: !opt['no-upload'] && canUpload,
   outDir: opt.out ?? check.out ?? 'specimo-report',
   readyTimeoutMs: check.readyTimeoutMs,
-  affected: opt.affected || check.affected?.enabled ? (() => {
+  affected: !opt.all && (opt.affected || check.affected?.enabled) ? (() => {
     const env = process.env;
     const base = opt.base || check.affected?.base || (env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME ? `origin/${env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME}` : 'origin/main');
     return { ...gitChanges(base, cfgFile ? path.dirname(cfgFile) : process.cwd()), prText: prTextFromEnv(env, (f) => fs.readFileSync(f, 'utf8')), config: check.affected ?? {} };

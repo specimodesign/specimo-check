@@ -181,6 +181,8 @@ export async function runCheck(o) {
   const viewports = (o.viewports?.length ? o.viewports : ['desktop']).filter((v) => VIEWPORTS[v]);
   const themes = o.themes?.length ? o.themes : ['light'];
   const readyTimeout = o.readyTimeoutMs ?? 10000;
+  const infraResult = (screen, message, scenario) => ({ screen, category: 'infra', severity: 'error', scenario, findings: [{ severity: 'error', message }] });
+  const workers = Math.max(1, Math.min(16, Number(o.workers) || 1));
   const infra = (screen, message, extra = {}) => results.push({ screen, category: 'infra', severity: 'error', scenario: extra.scenario, findings: [{ severity: 'error', message }] });
 
   // 1. The approved design (one bundle per pinned version).
@@ -188,13 +190,24 @@ export async function runCheck(o) {
   const pinned = new Map();
   for (const [k, v] of Object.entries(cfg)) if (v?.version) pinned.set(k, v.version);
   let bundle;
+  // DSGN-205: shards and parallel jobs can share one bundle download (signed reference URLs last 6 hours).
+  const bundleReq = async (url) => {
+    if (!o.bundleCache) return api.req('GET', url);
+    let cache = {};
+    try { cache = JSON.parse(fs.readFileSync(o.bundleCache, 'utf8')); } catch { /* no cache yet */ }
+    const hit = cache[url];
+    if (hit && Date.parse(hit.expiresAt) - Date.now() > 30 * 60_000) return structuredClone(hit);
+    const b = await api.req('GET', url);
+    try { fs.mkdirSync(path.dirname(path.resolve(o.bundleCache)), { recursive: true }); fs.writeFileSync(o.bundleCache, JSON.stringify({ ...cache, [url]: b })); } catch { /* cache is best effort */ }
+    return b;
+  };
   try {
     const sel = o.screens?.length ? o.screens : null;
-    const base = await api.req('GET', `/api/v1/projects/${o.project}/parity/bundle?version=${encodeURIComponent(o.version ?? 'approved')}${sel ? `&screens=${encodeURIComponent(sel.filter((s) => !pinned.has(s)).join(','))}` : ''}`);
+    const base = await bundleReq(`/api/v1/projects/${o.project}/parity/bundle?version=${encodeURIComponent(o.version ?? 'approved')}${sel ? `&screens=${encodeURIComponent(sel.filter((s) => !pinned.has(s)).join(','))}` : ''}`);
     bundle = base;
     for (const [k, v] of pinned) {
       if (sel && !sel.includes(k)) continue;
-      const b = await api.req('GET', `/api/v1/projects/${o.project}/parity/bundle?version=${v}&screens=${encodeURIComponent(k)}`);
+      const b = await bundleReq(`/api/v1/projects/${o.project}/parity/bundle?version=${v}&screens=${encodeURIComponent(k)}`);
       bundle.screens = [...bundle.screens.filter((s) => s.key !== k), ...b.screens];
       bundle.missing = [...bundle.missing.filter((m) => m.key !== k), ...b.missing];
     }
@@ -216,18 +229,20 @@ export async function runCheck(o) {
     if (selection.mode === 'affected') targets = targets.filter((s) => selection.screens[s.key]);
     log(selection.mode === 'full' ? `Affected screens: checking all, because ${selection.reason}` : `Affected screens: ${Object.keys(selection.screens).length ? Object.entries(selection.screens).map(([k, w]) => `${k} (${w[0]})`).join(', ') : 'none'}${selection.ignored ? ` · ${selection.ignored} changed file(s) can't affect the UI` : ''}`);
   }
-  for (const m of bundle.missing ?? []) {
+  const leadShard = !o.shard || o.shard.index === 1;
+  for (const m of leadShard ? (bundle.missing ?? []) : []) {
     if (!o.screens?.length && m.reason === 'no_approved_version') continue; // drafts are simply not checked yet
     if (o.screens?.length && !o.screens.includes(m.key)) continue; // only report on screens that were asked for
     results.push({ screen: m.key, category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: m.reason === 'not_found' ? `Screen "${m.key}" doesn't exist in Specimo` : m.reason === 'no_approved_version' ? `Screen "${m.key}" has no approved version to check against` : `Screen "${m.key}" has no version ${pinned.get(m.key) ?? ''}` }] });
   }
-  for (const s of targets.filter((s) => !routeOf(s))) {
+  for (const s of leadShard ? targets.filter((s) => !routeOf(s)) : []) {
     // Asked for explicitly → a warning; otherwise a note (modals and partials often have no route of their own).
     const sev = explicit ? 'warning' : 'info';
     results.push({ screen: s.key, version: s.version, category: 'coverage', severity: sev, findings: [{ severity: sev, message: `Screen "${s.key}" has no route, so it wasn't checked: set one in Specimo or in .specimo.json → check.screens.${s.key}.route` }] });
   }
   // DSGN-202: design drift — pinned builds stay reproducible, but say when the approved design has moved on.
-  for (const s of targets) {
+  // (Run-wide notes come from the first shard only, so merged shard runs don't repeat them.)
+  for (const s of leadShard ? targets : []) {
     const pin = pinned.get(s.key);
     if (!pin || !s.latestApproved || s.latestApproved <= s.version) continue;
     const ck = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
@@ -236,8 +251,14 @@ export async function runCheck(o) {
     results.push({ screen: s.key, version: s.version, category: 'drift', severity: sev, findings: [{ id: `${s.key}|drift`, severity: sev, property: 'version', expected: `v${s.latestApproved}`, actual: `v${s.version}`, message: `Screen "${s.key}" is pinned to v${s.version}, but v${s.latestApproved} is approved. Update the code to v${s.latestApproved}, then set check.screens.${s.key}.version to ${s.latestApproved} in .specimo.json.` }] });
   }
   targets = targets.filter((s) => routeOf(s));
-  if (!targets.length && selection?.mode === 'affected') results.push({ screen: '*', category: 'coverage', severity: 'info', findings: [{ severity: 'info', message: `No screen is affected by the changes since ${selection.base}, so none was checked` }] });
-  else if (!targets.length && !results.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: 'No screens to check: give screens a route in Specimo, or list them with --screen' }] });
+  // DSGN-205: --shard i/n takes every n-th screen (sorted by key, so every shard agrees); results merge into one run.
+  if (o.shard) {
+    const all = [...targets].sort((a, b) => a.key.localeCompare(b.key));
+    targets = all.filter((_, i) => i % o.shard.total === o.shard.index - 1);
+    log(`Shard ${o.shard.index}/${o.shard.total}: ${targets.length} of ${all.length} screens${targets.length ? ` (${targets.map((t) => t.key).join(', ')})` : ''}`);
+  }
+  if (!targets.length && selection?.mode === 'affected' && leadShard) results.push({ screen: '*', category: 'coverage', severity: 'info', findings: [{ severity: 'info', message: `No screen is affected by the changes since ${selection.base}, so none was checked` }] });
+  else if (!targets.length && !results.length && !o.shard) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: 'No screens to check: give screens a route in Specimo, or list them with --screen' }] });
 
   // 3. Render and compare.
   const chromium = o.chromium ?? (await import('playwright-core')).chromium;
@@ -250,6 +271,9 @@ export async function runCheck(o) {
   }
   const tokenVars = (bundle.tokens ?? []).map((t) => t.cssVar);
   try {
+    // DSGN-205: build every scenario first (in a stable order), run them on bounded workers sharing one browser,
+    // each in its own isolated context, then add the results in that same order so reports never depend on timing.
+    const jobs = [];
     for (const s of targets) {
       const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
       if (cfg[s.key]?.checks) screenOverrides[s.key] = cfg[s.key].checks;
@@ -270,100 +294,113 @@ export async function runCheck(o) {
         }
       }
       for (const sc of scenarios) {
-      const variant = sc.fixture ?? s.fixtures?.[sc.state] ?? (sc.state === 'empty' ? 'empty' : 'typical');
-      for (const vpName of viewports) {
-        for (const theme of themes) {
-          const vp = VIEWPORTS[vpName];
-          const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, width: vp.width, height: vp.height };
-          const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light' });
+        const variant = sc.fixture ?? s.fixtures?.[sc.state] ?? (sc.state === 'empty' ? 'empty' : 'typical');
+        for (const vpName of viewports) for (const theme of themes) jobs.push({ s, cks, sc, variant, vpName, theme });
+      }
+    }
+    const runJob = async ({ s, cks, sc, variant, vpName, theme }, out) => {
+      const vp = VIEWPORTS[vpName];
+      const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, width: vp.width, height: vp.height };
+      const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light' });
+      try {
+        const capture = async (page, holding) => {
+          await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
+          // A held request (loading state) never lets the network go idle; don't wait for it.
+          await settle(page, holding ? 500 : readyTimeout);
+          const snap = await page.evaluate(collectInPage, { tokenVars });
+          const png = await fullPageShot(page, vp.width);
+          const axe = cks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
+          return { snap, png, axe };
+        };
+        const shoot = async (url, what) => {
+          const page = await ctx.newPage();
+          page.setDefaultTimeout(readyTimeout * 3);
+          const res = await page.goto(url, { waitUntil: 'load', timeout: readyTimeout * 3 });
+          if (res && res.status() >= 400) throw new Error(`${what} answered HTTP ${res.status()}`);
+          const out = await capture(page, false);
+          await page.close();
+          return out;
+        };
+        const shootApp = async () => {
+          const page = await ctx.newPage();
+          page.setDefaultTimeout(readyTimeout * 3);
+          const mock = makeMock(page);
+          let held = false;
+          const hold = mock.hold;
+          mock.hold = (pattern) => { held = true; return hold(pattern); };
+          const goto = async (p = routeOf(s)) => {
+            const target = new URL(p, o.baseURL).toString();
+            const res = await page.goto(target, { waitUntil: 'load', timeout: readyTimeout * 3 });
+            if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
+            return res;
+          };
           try {
-            const capture = async (page, holding) => {
-              await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
-              // A held request (loading state) never lets the network go idle; don't wait for it.
-              await settle(page, holding ? 500 : readyTimeout);
-              const snap = await page.evaluate(collectInPage, { tokenVars });
-              const png = await fullPageShot(page, vp.width);
-              const axe = cks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
-              return { snap, png, axe };
-            };
-            const shoot = async (url, what) => {
-              const page = await ctx.newPage();
-              page.setDefaultTimeout(readyTimeout * 3);
-              const res = await page.goto(url, { waitUntil: 'load', timeout: readyTimeout * 3 });
-              if (res && res.status() >= 400) throw new Error(`${what} answered HTTP ${res.status()}`);
-              const out = await capture(page, false);
-              await page.close();
-              return out;
-            };
-            const shootApp = async () => {
-              const page = await ctx.newPage();
-              page.setDefaultTimeout(readyTimeout * 3);
-              const mock = makeMock(page);
-              let held = false;
-              const hold = mock.hold;
-              mock.hold = (pattern) => { held = true; return hold(pattern); };
-              const goto = async (p = routeOf(s)) => {
-                const target = new URL(p, o.baseURL).toString();
-                const res = await page.goto(target, { waitUntil: 'load', timeout: readyTimeout * 3 });
-                if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
-                return res;
-              };
-              try {
-                if (sc.run) await sc.run({ page, goto, mock, fixture: fixtureFor(bundle.data, variant), ready: (sel) => page.locator(sel).first().waitFor({ timeout: readyTimeout }), baseURL: o.baseURL, route: routeOf(s), scenario });
-                else await goto();
-                if (page.url() === 'about:blank') throw new Error('the scenario never opened a page (call goto())');
-                return await capture(page, held);
-              } finally {
-                mock.release();
-                await page.close().catch(() => undefined);
-              }
-            };
-            let design, impl;
-            try {
-              design = await shoot(referenceUrl(s, scenario, bundle), 'The approved design');
-            } catch (e) {
-              infra(s.key, `Couldn't render the approved design: ${e.message.split('\n')[0]}`, { scenario });
-              continue;
-            }
-            try {
-              impl = await shootApp();
-            } catch (e) {
-              infra(s.key, sc.run ? `The "${sc.state}" scenario failed: ${e.message.split('\n')[0]}` : `Couldn't load the app at ${new URL(routeOf(s), o.baseURL)}: ${e.message.split('\n')[0]}`, { scenario });
-              continue;
-            }
-            (testedStates[s.key] ??= new Set()).add(sc.state);
-            // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
-            const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: cks.parity.tolerances, copy: cks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: cks.components.severity !== 'off' });
-            const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: cks.parity.pixelTolerance });
-            const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
-            for (const cat of ['copy', 'components']) {
-              const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), cks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
-              if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: cat, severity: worstSeverity(cf), findings: cf.slice(0, 200) });
-            }
-            if (cks.tokens.severity !== 'off') {
-              const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), cks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
-              if (tf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
-            }
-            if (cks.accessibility.severity !== 'off') {
-              const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
-              if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
-            }
-            if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
-            const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
-            if (cks.parity.severity !== 'off') {
-              results.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), mismatchRatio: px.mismatchRatio, threshold: cks.parity.maxDiffRatio, findings: vf.slice(0, 200) });
-              images.set(results.length - 1, { expected: design.png, actual: impl.png, diff: px.diff });
-            }
-            const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
-            const cf = applyPolicy(idHints.map((f) => ({ ...f, severity: 'info' })), cks.coverage.severity);
-            if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: worstSeverity(cf), findings: cf.slice(0, 200) });
+            if (sc.run) await sc.run({ page, goto, mock, fixture: fixtureFor(bundle.data, variant), ready: (sel) => page.locator(sel).first().waitFor({ timeout: readyTimeout }), baseURL: o.baseURL, route: routeOf(s), scenario });
+            else await goto();
+            if (page.url() === 'about:blank') throw new Error('the scenario never opened a page (call goto())');
+            return await capture(page, held);
           } finally {
-            await ctx.close().catch(() => undefined);
+            mock.release();
+            await page.close().catch(() => undefined);
           }
-          log(`  ${s.key} · ${sc.state} · ${vpName} · ${theme}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.state === sc.state && r.scenario?.viewport === vpName && r.scenario?.theme === theme))}`);
+        };
+        let design, impl;
+        try {
+          design = await shoot(referenceUrl(s, scenario, bundle), 'The approved design');
+        } catch (e) {
+          out.push(infraResult(s.key, `Couldn't render the approved design: ${e.message.split('\n')[0]}`, scenario));
+          return;
         }
+        try {
+          impl = await shootApp();
+        } catch (e) {
+          out.push(infraResult(s.key, sc.run ? `The "${sc.state}" scenario failed: ${e.message.split('\n')[0]}` : `Couldn't load the app at ${new URL(routeOf(s), o.baseURL)}: ${e.message.split('\n')[0]}`, scenario));
+          return;
+        }
+        (testedStates[s.key] ??= new Set()).add(sc.state);
+        // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
+        const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: cks.parity.tolerances, copy: cks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: cks.components.severity !== 'off' });
+        const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: cks.parity.pixelTolerance });
+        const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
+        for (const cat of ['copy', 'components']) {
+          const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), cks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
+          if (cf.length) out.push({ screen: s.key, version: s.version, scenario, category: cat, severity: worstSeverity(cf), findings: cf.slice(0, 200) });
+        }
+        if (cks.tokens.severity !== 'off') {
+          const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), cks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
+          if (tf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
+        }
+        if (cks.accessibility.severity !== 'off') {
+          const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+          if (af.length) out.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
+        }
+        if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
+        const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
+        if (cks.parity.severity !== 'off') {
+          out.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), mismatchRatio: px.mismatchRatio, threshold: cks.parity.maxDiffRatio, findings: vf.slice(0, 200) });
+          out.at(-1).images = { expected: design.png, actual: impl.png, diff: px.diff };
+        }
+        const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
+        const cf = applyPolicy(idHints.map((f) => ({ ...f, severity: 'info' })), cks.coverage.severity);
+        if (cf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: worstSeverity(cf), findings: cf.slice(0, 200) });
+      } finally {
+        await ctx.close().catch(() => undefined);
       }
+    };
+    const outs = jobs.map(() => []);
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length) {
+        const i = next++;
+        const j = jobs[i];
+        await runJob(j, outs[i]);
+        log(`  ${j.s.key} · ${j.sc.state} · ${j.vpName} · ${j.theme}: ${describe(outs[i])}`);
       }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, jobs.length)) }, worker));
+    for (const out of outs) for (const { images: imgs, ...r } of out) {
+      results.push(r);
+      if (imgs) images.set(results.length - 1, imgs);
     }
   } finally {
     await browser.close().catch(() => undefined);
@@ -380,7 +417,7 @@ export async function runCheck(o) {
       const sf = applyPolicy(missing.map((st) => ({ id: `${s.key}|state:${st}`, element: `state "${st}"`, property: 'state', expected: 'checked', actual: 'not checked', severity: 'warning', message: `The "${st}" state is in the design but wasn't checked: add a scenario adapter that reproduces it (see write_parity_adapters)` })), sc2.states.severity);
       if (sf.length) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: worstSeverity(sf), findings: sf });
     }
-    if (!screens.length) return;
+    if (!screens.length || !(!o.shard || o.shard.index === 1)) return;
     const hasDark = (bundle.modes ?? []).some((c) => c.modes?.includes('dark'));
     const tf = [];
     if (hasDark && !themes.includes('dark')) tf.push({ id: '*|theme:dark', property: 'theme', expected: 'dark checked', actual: 'not checked', severity: 'warning', message: 'The design has a dark theme, but only the light theme was checked: add "dark" to check.themes' });
@@ -391,9 +428,9 @@ export async function runCheck(o) {
 
   async function finish() {
     const exitCode = exitCodeFor(results);
-    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
     let uploaded = null;
-    if (o.upload !== false && results.length && api.token) {
+    if (o.upload !== false && (results.length || o.shard) && api.token) {
       try {
         uploaded = await api.req('POST', `/api/v1/projects/${o.project}/parity/runs`, run);
         for (const [i, imgs] of images) {

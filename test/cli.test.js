@@ -49,7 +49,9 @@ before(async () => {
     for await (const c of req) body += c;
     if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test', features: { storeRuns: !globalThis.__free } });
     if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
+      globalThis.__bundleHits = (globalThis.__bundleHits ?? 0) + 1;
       return json(200, {
+        expiresAt: new Date(Date.now() + 6 * 3600_000).toISOString(),
         version: 'approved', modes: globalThis.__modes ?? [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4', value: '16px' }, { name: 'color.brand', type: 'color', cssVar: '--brand', value: '#5b4cff' }, { name: 'color.action', type: 'color', cssVar: '--action', value: 'var(--brand)' }],
         screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, latestApproved: globalThis.__latest ?? 3, states: globalThis.__states ?? ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } },
           ...(globalThis.__cart ? [{ key: 'cart', name: 'Cart', route: '/cart', version: 2, states: ['default', 'empty', 'loading'], dataSets: [{ key: 'items', variants: ['typical', 'empty', 'many'] }], fixtures: { default: 'typical', empty: 'empty', loading: 'typical' }, reference: { url: `${refUrl}/render/cart` } }] : [])],
@@ -410,4 +412,52 @@ test('--affected: picks the screen a route file serves, falls back to all with t
   // Not a git repository: full run, the reason says how to fix it.
   r = await run(['--base-url', appUrl, '--affected', '--base', 'main']);
   assert.match(r.out, /checking all, because couldn't compare with main/);
+});
+
+test('workers: parallel scenarios give the same results in the same order as one worker', async () => {
+  appHtml = DESIGN.replace('padding:16px', 'padding:12px');
+  globalThis.__cart = true;
+  const args = ['--base-url', appUrl, '--viewport', 'desktop', '--viewport', 'mobile', '--theme', 'light', '--theme', 'dark'];
+  let t = Date.now();
+  await run([...args, '--workers', '1']);
+  const one = { ms: Date.now() - t, res: posted[0].results.map((r) => [r.screen, r.category, r.scenario?.state, r.scenario?.viewport, r.scenario?.theme, r.severity, r.findings?.length]) };
+  t = Date.now();
+  const r4 = await run([...args, '--workers', '4']);
+  const four = { ms: Date.now() - t, res: posted[0].results.map((r) => [r.screen, r.category, r.scenario?.state, r.scenario?.viewport, r.scenario?.theme, r.severity, r.findings?.length]) };
+  globalThis.__cart = undefined;
+  assert.equal(r4.code, 0, r4.out + r4.err);
+  assert.deepEqual(four.res, one.res);
+  console.log(`# workers 1: ${one.ms} ms, workers 4: ${four.ms} ms`);
+});
+
+test('shards: every n-th screen, the shard sent for merging, run-wide notes only from shard 1; bundle cache reused', async () => {
+  appHtml = DESIGN;
+  globalThis.__cart = true;
+  const cache = path.join(os.tmpdir(), `specimo-bundle-${Date.now()}.json`);
+  globalThis.__bundleHits = 0;
+  let r = await run(['--base-url', appUrl, '--shard', '1/2', '--bundle-cache', cache], { env: { GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1' } });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /Shard 1\/2: 1 of 2 screens \(cart\)/);
+  assert.deepEqual(posted[0].shard, { index: 1, total: 2, group: 'gh-77-1' });
+  const s1 = posted[0].results;
+  assert.ok(s1.every((x) => x.screen === 'cart' || x.screen === '*' || x.screen === 'settings' || x.screen === 'profile'), JSON.stringify(s1.map((x) => x.screen)));
+  r = await run(['--base-url', appUrl, '--shard', '2/2', '--bundle-cache', cache], { env: { GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1' } });
+  globalThis.__cart = undefined;
+  assert.match(r.out, /Shard 2\/2: 1 of 2 screens \(checkout\)/);
+  const s2 = posted[0].results;
+  assert.ok(s2.every((x) => x.screen === 'checkout'), 'no run-wide notes repeated by shard 2');
+  assert.equal(globalThis.__bundleHits, 1, 'the second shard used the cached bundle');
+  // Outside CI a group is required.
+  r = await run(['--base-url', appUrl, '--shard', '1/2']);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /--shard-group/);
+});
+
+test('--all ignores check.only and --affected', async () => {
+  appHtml = DESIGN;
+  globalThis.__cart = true;
+  const r = await run(['--base-url', appUrl, '--all', '--affected', '--base', 'main'], { config: { check: { only: true, screens: { cart: {} } } } });
+  globalThis.__cart = undefined;
+  assert.ok(posted[0].results.some((x) => x.screen === 'checkout' && x.category === 'visual'));
+  assert.ok(!/Affected screens/.test(r.out));
 });
