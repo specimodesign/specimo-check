@@ -231,3 +231,61 @@ export function compareSnapshots(o) {
 export function worstSeverity(findings) {
   return findings.some((f) => f.severity === 'error') ? 'error' : findings.some((f) => f.severity === 'warning') ? 'warning' : 'info';
 }
+
+// ── token drift (DSGN-196) ────────────────────────────────────────────────────
+const DRIFT_COLOR = ['color', 'background-color', 'border-top-color'];
+const DRIFT_LENGTH = ['padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'row-gap', 'column-gap', 'border-top-left-radius', 'font-size'];
+
+/**
+ * Values in the shipped app that match no design token and appear nowhere in the approved design: one finding per
+ * property and value, with how many elements use it and the nearest token. 0 and auto are never drift.
+ */
+export function tokenDrift(design, impl, bundleTokens = []) {
+  const resolved = Object.values(design.tokens ?? {});
+  const tokenColors = resolved.map((t) => t.color).filter(Boolean);
+  const tokenPx = resolved.map((t) => t.px).filter((x) => x !== null && x !== undefined);
+  const designValues = new Set(design.elements.flatMap((e) => [...DRIFT_COLOR, ...DRIFT_LENGTH].map((p) => `${p}=${e.styles[p]}`)));
+  const seen = new Map();
+  for (const e of impl.elements) {
+    if (!e.visible) continue;
+    for (const p of DRIFT_COLOR) {
+      const v = e.styles[p];
+      if (!v || v === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(v)) continue;
+      if (p === 'border-top-color' && !px(e.styles['border-top-width'])) continue;
+      if (designValues.has(`${p}=${v}`) || tokenColors.some((c) => deltaE(c, v) < 1)) continue;
+      const k = `${p}=${v}`;
+      seen.set(k, { p, v, n: (seen.get(k)?.n ?? 0) + 1, el: seen.get(k)?.el ?? labelOf(e) });
+    }
+    for (const p of DRIFT_LENGTH) {
+      const n = px(e.styles[p]);
+      if (n === null || n === 0) continue;
+      if (designValues.has(`${p}=${e.styles[p]}`) || tokenPx.some((t) => Math.abs(t - n) < 0.5)) continue;
+      const k = `${p}=${e.styles[p]}`;
+      seen.set(k, { p, v: e.styles[p], n: (seen.get(k)?.n ?? 0) + 1, el: seen.get(k)?.el ?? labelOf(e) });
+    }
+  }
+  const nearest = (p, v) => {
+    if (DRIFT_COLOR.includes(p)) {
+      let best = null;
+      for (const t of bundleTokens) {
+        const c = design.tokens?.[t.cssVar]?.color;
+        if (!c) continue;
+        const d = deltaE(c, v);
+        if (!best || d < best.d) best = { name: t.name, d };
+      }
+      return best && best.d < 15 ? best.name : null;
+    }
+    const n = px(v);
+    let best = null;
+    for (const t of bundleTokens) {
+      const tp = design.tokens?.[t.cssVar]?.px;
+      if (tp === null || tp === undefined) continue;
+      if (!best || Math.abs(tp - n) < best.d) best = { name: t.name, d: Math.abs(tp - n) };
+    }
+    return best && best.d <= Math.max(4, n * 0.25) ? best.name : null;
+  };
+  return [...seen.values()].sort((a, b) => b.n - a.n).slice(0, 50).map(({ p, v, n, el }) => {
+    const near = nearest(p, v);
+    return { id: `drift|${p}|${v}`, element: n > 1 ? `${el} and ${n - 1} more` : el, property: p.replace('-top-left', '').replace('border-top-color', 'border-color'), expected: near ? `a token (nearest: ${near})` : 'a design token', actual: v, token: near ?? undefined, severity: 'warning', message: `${p} ${v} on ${n} element${n === 1 ? '' : 's'} matches no design token${near ? ` (nearest: ${near})` : ''}` };
+  });
+}

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { collectInPage } from './collect.js';
-import { compareSnapshots, worstSeverity } from './compare.js';
+import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { renderMarkdown } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
@@ -24,6 +24,8 @@ export const DEFAULT_CHECKS = {
   themes: { severity: 'warning' },
   /** DSGN-195: axe-core on the app (regressions against the design called out) and lost accessible names. */
   accessibility: { severity: 'warning' },
+  /** DSGN-196: colours and sizes in the app that match no design token and appear nowhere in the design. */
+  tokens: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
@@ -290,6 +292,10 @@ export async function runCheck(o) {
             const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances });
             const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: checks.parity.pixelTolerance });
             const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && f.category !== 'a11y');
+            if (checks.tokens.severity !== 'off') {
+              const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), checks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
+              if (tf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
+            }
             if (checks.accessibility.severity !== 'off') {
               const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), checks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
               if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });

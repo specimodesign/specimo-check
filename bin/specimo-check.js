@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { runCheck } from '../src/run.js';
+import { lintPaths } from '../src/lint.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const DEFAULT_API = 'https://api.specimo.design';
@@ -27,6 +28,34 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
 
 Exit codes: 0 no blocking findings · 1 blocking findings · 2 the check could not run (never a pass)
 `;
+
+// `specimo-check lint [tokens] [paths…]` (DSGN-196): hard-coded values that should be design tokens. No browser needed.
+if (process.argv[2] === 'lint') {
+  const { values: lo, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { json: { type: 'boolean' }, warn: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  if (lo.help) { process.stdout.write('Usage: specimo lint tokens [paths…] [--json] [--warn]\n  Finds hard-coded colours and pixel values that should be design tokens (default path: src).\n  Exit codes: 0 clean (or --warn) · 1 findings · 2 setup problem. Ignore a line with specimo-ignore.\n'); process.exit(0); }
+  const paths = positionals.filter((p) => p !== 'tokens');
+  const cfgF = (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { const f = path.join(d, '.specimo.json'); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } })();
+  const c = cfgF ? JSON.parse(fs.readFileSync(cfgF, 'utf8')) : {};
+  const api = (lo.api || process.env.SPECIMO_API || c.api || DEFAULT_API).replace(/\/+$/, '');
+  const tok = lo.token || process.env.SPECIMO_TOKEN || (() => { try { return JSON.parse(fs.readFileSync(CRED_FILE, 'utf8'))?.[api]?.token; } catch { return null; } })();
+  const fail = (m) => { fs.writeSync(2, `specimo lint: ${m}\n`); process.exit(2); };
+  if (!tok) fail('no token. Set SPECIMO_TOKEN or run `specimo login`.');
+  const h = { authorization: `Bearer ${tok}`, 'user-agent': `specimo-check/${VERSION}` };
+  let tokens;
+  try {
+    const w = await fetch(`${api}/api/v1/whoami`, { headers: h });
+    if (!w.ok) fail(w.status === 401 ? 'the token was rejected.' : `Specimo answered ${w.status}.`);
+    const { projectId } = await w.json();
+    const b = await fetch(`${api}/api/v1/projects/${projectId}/parity/bundle?version=latest&screens=%20`, { headers: h });
+    if (!b.ok) fail(`couldn't load the design tokens (${b.status}).`);
+    tokens = (await b.json()).tokens;
+  } catch (e) { fail(`cannot reach ${api}: ${e.message}`); }
+  const r = lintPaths(paths.length ? paths : ['src'], tokens);
+  const out = lo.json ? `${JSON.stringify(r, null, 2)}\n` : `${r.findings.map((f) => `${f.file}:${f.line}:${f.col}  ${f.message}`).join('\n')}${r.findings.length ? '\n\n' : ''}${r.findings.length} hard-coded value${r.findings.length === 1 ? '' : 's'} in ${r.files} file${r.files === 1 ? '' : 's'}${r.findings.filter((f) => f.exact).length ? ` (${r.findings.filter((f) => f.exact).length} equal a token: use its variable)` : ''}.\n`;
+  const code = r.findings.length && !lo.warn ? 1 : 0;
+  process.stdout.write(out, () => process.exit(code));
+  await new Promise(() => {});
+}
 
 const { values: opt } = parseArgs({
   allowPositionals: true,

@@ -50,7 +50,7 @@ before(async () => {
     if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test', features: { storeRuns: !globalThis.__free } });
     if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
       return json(200, {
-        version: 'approved', modes: globalThis.__modes ?? [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4' }, { name: 'color.brand', type: 'color', cssVar: '--brand' }],
+        version: 'approved', modes: globalThis.__modes ?? [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4', value: '16px' }, { name: 'color.brand', type: 'color', cssVar: '--brand', value: '#5b4cff' }, { name: 'color.action', type: 'color', cssVar: '--action', value: 'var(--brand)' }],
         screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, states: globalThis.__states ?? ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } },
           ...(globalThis.__cart ? [{ key: 'cart', name: 'Cart', route: '/cart', version: 2, states: ['default', 'empty', 'loading'], dataSets: [{ key: 'items', variants: ['typical', 'empty', 'many'] }], fixtures: { default: 'typical', empty: 'empty', loading: 'typical' }, reference: { url: `${refUrl}/render/cart` } }] : [])],
         data: { items: { typical: [{ name: 'Apple' }, { name: 'Pear' }], empty: [], many: [{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }] } },
@@ -268,4 +268,41 @@ test('accessibility: a regression against the design (missing alt, unnamed butto
   assert.ok(rules.includes('accessible-name') || rules.includes('button-name'), rules.join());
   assert.equal(a.severity, 'warning', 'capped by the default policy');
   assert.match(r.summary, /catch only part of WCAG/);
+});
+
+test('token drift: an off-token colour and spacing in the app are reported once each, with the nearest token', async () => {
+  appHtml = DESIGN.replace('</main>', '<p style="color:#e11d48;padding:13px">Sale</p><p style="color:#e11d48">Hot</p></main>');
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  assert.equal(r.code, 0, r.err);
+  const t = posted[0].results.find((x) => x.category === 'tokens');
+  assert.ok(t, JSON.stringify(posted[0].results.map((x) => x.category)));
+  const color = t.findings.find((f) => f.property === 'color');
+  assert.match(color.message, /color rgb\(225, 29, 72\) on 2 elements matches no design token/);
+  assert.ok(t.findings.some((f) => /padding-\w+ 13px on 1 element matches no design token \(nearest: space\.4\)/.test(f.message)), JSON.stringify(t.findings.map((f) => f.message)));
+});
+
+test('specimo lint tokens: hard-coded values with the matching or nearest token; ignore comments; exit codes', async () => {
+  const files = {
+    'src/a.css': '.btn { padding: 16px; color: #5b4cff; }\n.x { margin: 13px; background: #e11d48; }\n.y { border: 1px solid #000; } /* specimo-ignore */\n.z { width: 0px; color: var(--brand); }\n',
+    'src/B.tsx': 'export const B = () => <div style={{ padding: 12, gap: "8px", color: "rgb(91, 76, 255)" }} />;\n',
+    'node_modules/x/y.css': '.n { color: #123456; }\n',
+  };
+  let r = await run(['lint', 'tokens', '--json'], { files });
+  assert.equal(r.code, 1, r.err);
+  const rep = JSON.parse(r.out);
+  const msgs = rep.findings.map((f) => `${path.basename(f.file)}:${f.line} ${f.message}`);
+  assert.ok(msgs.includes('a.css:1 16px is the token space.4: use var(--space-4)'), msgs.join('\n'));
+  assert.ok(msgs.includes('a.css:1 #5b4cff is the token color.brand: use var(--brand)'), msgs.join('\n'));
+  assert.ok(msgs.some((m) => /^a\.css:2 13px matches no design token \(nearest: space\.4\)/.test(m)));
+  assert.ok(msgs.some((m) => /^a\.css:2 #e11d48 matches no design token/.test(m)));
+  assert.ok(!msgs.some((m) => m.startsWith('a.css:3')), 'specimo-ignore');
+  assert.ok(!msgs.some((m) => m.startsWith('a.css:4')), '0px and variables are fine');
+  assert.ok(msgs.some((m) => /^B\.tsx:1 rgb\(91, 76, 255\) is the token color\.brand/.test(m)));
+  assert.ok(!rep.findings.some((f) => f.file.includes('node_modules')));
+  assert.equal(rep.files, 2);
+  r = await run(['lint', 'tokens', '--warn'], { files });
+  assert.equal(r.code, 0);
+  assert.match(r.out, /hard-coded values? in 2 files/);
+  r = await run(['lint', 'tokens'], { files: { 'src/ok.css': '.a { padding: var(--space-4); }\n' } });
+  assert.equal(r.code, 0, r.out);
 });
