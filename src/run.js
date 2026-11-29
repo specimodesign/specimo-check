@@ -11,11 +11,16 @@ import { collectInPage } from './collect.js';
 import { compareSnapshots, worstSeverity } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { renderMarkdown } from './report.js';
+import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
 export const DEFAULT_CHECKS = {
   parity: { severity: 'warning', maxDiffRatio: 0.02, pixelTolerance: 10 },
   coverage: { severity: 'warning' },
+  /** DSGN-194: approved states (loading, empty, error…) that no scenario exercised. */
+  states: { severity: 'warning' },
+  /** DSGN-199: a dark theme in the design that wasn't checked; viewports the design targets but the run skipped. */
+  themes: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
@@ -123,6 +128,7 @@ function referenceUrl(screen, scenario, bundle) {
   const u = new URL(screen.reference.url);
   u.searchParams.set('state', scenario.state);
   u.searchParams.set('motion', 'reduce');
+  if (scenario.fixture) u.searchParams.set('data', scenario.fixture);
   if (scenario.theme === 'dark') {
     u.searchParams.set('scheme', 'dark');
     const themeCol = (bundle.modes ?? []).find((c) => /^(theme|color|colour|scheme|mode)s?$/i.test(c.name) && c.modes.includes('dark'));
@@ -143,6 +149,7 @@ export async function runCheck(o) {
   const startedAt = new Date();
   const results = [];
   const images = new Map(); // result index → { expected, actual, diff }
+  const testedStates = {}; // screen → states actually exercised (DSGN-194)
   const viewports = (o.viewports?.length ? o.viewports : ['desktop']).filter((v) => VIEWPORTS[v]);
   const themes = o.themes?.length ? o.themes : ['light'];
   const readyTimeout = o.readyTimeoutMs ?? 10000;
@@ -174,6 +181,7 @@ export async function runCheck(o) {
   let targets = bundle.screens.filter((s) => (explicit ? o.screens.includes(s.key) : true));
   for (const m of bundle.missing ?? []) {
     if (!o.screens?.length && m.reason === 'no_approved_version') continue; // drafts are simply not checked yet
+    if (o.screens?.length && !o.screens.includes(m.key)) continue; // only report on screens that were asked for
     results.push({ screen: m.key, category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: m.reason === 'not_found' ? `Screen "${m.key}" doesn't exist in Specimo` : m.reason === 'no_approved_version' ? `Screen "${m.key}" has no approved version to check against` : `Screen "${m.key}" has no version ${pinned.get(m.key) ?? ''}` }] });
   }
   for (const s of targets.filter((s) => !routeOf(s))) {
@@ -196,23 +204,69 @@ export async function runCheck(o) {
   const tokenVars = (bundle.tokens ?? []).map((t) => t.cssVar);
   try {
     for (const s of targets) {
+      // DSGN-192: an adapter reproduces the screen's states in the app; without one only the default state is checked.
+      let scenarios = [{ state: 'default', run: null }];
+      const adapterFile = cfg[s.key]?.adapter;
+      if (adapterFile) {
+        try {
+          const def = await loadAdapter(adapterFile, o.configDir ?? process.cwd());
+          if (def.screen !== s.key) throw new Error(`the adapter is for screen "${def.screen}", not "${s.key}"`);
+          const all = scenariosOf(def);
+          const unknown = all.filter((x) => !(s.states ?? ['default']).includes(x.state));
+          if (unknown.length) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: 'info', findings: unknown.map((x) => ({ id: `${s.key}|adapter:${x.state}`, severity: 'info', message: `The adapter has a "${x.state}" scenario, but the design has no such state; it wasn't checked` })) });
+          scenarios = all.filter((x) => (s.states ?? ['default']).includes(x.state));
+        } catch (e) {
+          infra(s.key, e.message.split('\n')[0]);
+          continue;
+        }
+      }
+      for (const sc of scenarios) {
+      const variant = sc.fixture ?? s.fixtures?.[sc.state] ?? (sc.state === 'empty' ? 'empty' : 'typical');
       for (const vpName of viewports) {
         for (const theme of themes) {
           const vp = VIEWPORTS[vpName];
-          const scenario = { state: 'default', theme, viewport: vpName, width: vp.width, height: vp.height };
+          const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, width: vp.width, height: vp.height };
           const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light' });
           try {
+            const capture = async (page, holding) => {
+              await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
+              // A held request (loading state) never lets the network go idle; don't wait for it.
+              await settle(page, holding ? 500 : readyTimeout);
+              const snap = await page.evaluate(collectInPage, { tokenVars });
+              const png = await fullPageShot(page, vp.width);
+              return { snap, png };
+            };
             const shoot = async (url, what) => {
               const page = await ctx.newPage();
               page.setDefaultTimeout(readyTimeout * 3);
               const res = await page.goto(url, { waitUntil: 'load', timeout: readyTimeout * 3 });
               if (res && res.status() >= 400) throw new Error(`${what} answered HTTP ${res.status()}`);
-              await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
-              await settle(page, readyTimeout);
-              const snap = await page.evaluate(collectInPage, { tokenVars });
-              const png = await fullPageShot(page, vp.width);
+              const out = await capture(page, false);
               await page.close();
-              return { snap, png };
+              return out;
+            };
+            const shootApp = async () => {
+              const page = await ctx.newPage();
+              page.setDefaultTimeout(readyTimeout * 3);
+              const mock = makeMock(page);
+              let held = false;
+              const hold = mock.hold;
+              mock.hold = (pattern) => { held = true; return hold(pattern); };
+              const goto = async (p = routeOf(s)) => {
+                const target = new URL(p, o.baseURL).toString();
+                const res = await page.goto(target, { waitUntil: 'load', timeout: readyTimeout * 3 });
+                if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
+                return res;
+              };
+              try {
+                if (sc.run) await sc.run({ page, goto, mock, fixture: fixtureFor(bundle.data, variant), ready: (sel) => page.locator(sel).first().waitFor({ timeout: readyTimeout }), baseURL: o.baseURL, route: routeOf(s), scenario });
+                else await goto();
+                if (page.url() === 'about:blank') throw new Error('the scenario never opened a page (call goto())');
+                return await capture(page, held);
+              } finally {
+                mock.release();
+                await page.close().catch(() => undefined);
+              }
             };
             let design, impl;
             try {
@@ -221,13 +275,13 @@ export async function runCheck(o) {
               infra(s.key, `Couldn't render the approved design: ${e.message.split('\n')[0]}`, { scenario });
               continue;
             }
-            const appUrl = new URL(routeOf(s), o.baseURL).toString();
             try {
-              impl = await shoot(appUrl, appUrl);
+              impl = await shootApp();
             } catch (e) {
-              infra(s.key, `Couldn't load the app at ${appUrl}: ${e.message.split('\n')[0]}`, { scenario });
+              infra(s.key, sc.run ? `The "${sc.state}" scenario failed: ${e.message.split('\n')[0]}` : `Couldn't load the app at ${new URL(routeOf(s), o.baseURL)}: ${e.message.split('\n')[0]}`, { scenario });
               continue;
             }
+            (testedStates[s.key] ??= new Set()).add(sc.state);
             // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
             const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances });
             const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: checks.parity.pixelTolerance });
@@ -244,14 +298,33 @@ export async function runCheck(o) {
           } finally {
             await ctx.close().catch(() => undefined);
           }
-          log(`  ${s.key} · ${vpName} · ${theme}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.viewport === vpName && r.scenario?.theme === theme))}`);
+          log(`  ${s.key} · ${sc.state} · ${vpName} · ${theme}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.state === sc.state && r.scenario?.viewport === vpName && r.scenario?.theme === theme))}`);
         }
+      }
       }
     }
   } finally {
     await browser.close().catch(() => undefined);
   }
+  coverageChecks(targets);
   return finish();
+
+  /** What the design defines but this run didn't exercise: states (DSGN-194), dark theme and phone width (DSGN-199). */
+  function coverageChecks(screens) {
+    for (const s of screens) {
+      const done = new Set(['default', ...(testedStates[s.key] ?? [])]);
+      const missing = (s.states ?? []).filter((st) => !done.has(st));
+      const sf = applyPolicy(missing.map((st) => ({ id: `${s.key}|state:${st}`, element: `state "${st}"`, property: 'state', expected: 'checked', actual: 'not checked', severity: 'warning', message: `The "${st}" state is in the design but wasn't checked: add a scenario adapter that reproduces it (see write_parity_adapters)` })), checks.states.severity);
+      if (sf.length) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: worstSeverity(sf), findings: sf });
+    }
+    if (!screens.length) return;
+    const hasDark = (bundle.modes ?? []).some((c) => c.modes?.includes('dark'));
+    const tf = [];
+    if (hasDark && !themes.includes('dark')) tf.push({ id: '*|theme:dark', property: 'theme', expected: 'dark checked', actual: 'not checked', severity: 'warning', message: 'The design has a dark theme, but only the light theme was checked: add "dark" to check.themes' });
+    if (!viewports.includes('mobile') && !viewports.includes('tablet')) tf.push({ id: '*|viewport:mobile', property: 'viewport', expected: 'mobile checked', actual: 'not checked', severity: 'info', message: 'Only desktop width was checked: add "mobile" to check.viewports to catch small-screen layouts' });
+    const pf = applyPolicy(tf, checks.themes.severity);
+    if (pf.length) results.push({ screen: '*', category: 'coverage', severity: worstSeverity(pf), findings: pf });
+  }
 
   async function finish() {
     const exitCode = exitCodeFor(results);

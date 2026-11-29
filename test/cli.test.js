@@ -16,13 +16,30 @@ const DESIGN = `<!doctype html><style>:root{--space-4:16px;--brand:#5b4cff}body{
 .pay{padding:var(--space-4);background:var(--brand);color:#fff;border:0;border-radius:8px}</style>
 <main><h1 data-specimo-id="title">Checkout</h1><button class="pay" data-specimo-id="pay">Pay now</button></main>`;
 
+const CART_CSS = '<style>body{margin:0;font:16px/24px Arial}main{padding:24px}li{padding:8px}p{color:#555}</style>';
+const cartPage = (state, data) => `<!doctype html>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1>${state === 'empty' ? '<p>Your cart is empty.</p>' : state === 'loading' ? '<p>Loading…</p>' : data === 'many' ? '<ul><li>A</li><li>B</li><li>C</li><li>D</li></ul>' : '<ul><li>Apple</li><li>Pear</li></ul>'}</main>`;
+// The "real app": renders from /api/cart, which only the adapter's mocks can answer.
+const CART_APP = `<!doctype html>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1><p id="s">Loading…</p></main><script>
+fetch('/api/cart').then(r => r.json()).then(d => { const m = document.querySelector('main'); document.getElementById('s').remove();
+  if (!d.items) { m.insertAdjacentHTML('beforeend', '<p>Could not load.</p>'); return; }
+  m.insertAdjacentHTML('beforeend', d.items.length ? '<ul>' + d.items.map(i => '<li>' + i.name + '</li>').join('') + '</ul>' : '<p>Your cart is empty.</p>'); });
+</script>`;
 let apiSrv, appSrv, refSrv, apiUrl, appUrl, refUrl, posted, uploads, appHtml;
 const listen = (handler) => new Promise((resolve) => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => resolve(s)); });
 const urlOf = (s) => `http://127.0.0.1:${s.address().port}`;
 
 before(async () => {
-  refSrv = await listen((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(DESIGN));
-  appSrv = await listen((req, res) => (req.url.startsWith('/checkout') ? res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml) : res.writeHead(404).end('nope')));
+  refSrv = await listen((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/render/cart') return res.writeHead(200, { 'content-type': 'text/html' }).end(cartPage(u.searchParams.get('state'), u.searchParams.get('data')));
+    res.writeHead(200, { 'content-type': 'text/html' }).end(DESIGN);
+  });
+  appSrv = await listen((req, res) => {
+    if (req.url.startsWith('/checkout')) return res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml);
+    if (req.url.startsWith('/cart')) return res.writeHead(200, { 'content-type': 'text/html' }).end(CART_APP);
+    if (req.url.startsWith('/api/cart')) return res.writeHead(500, { 'content-type': 'application/json' }).end('{"message":"real backend is not available in CI"}');
+    res.writeHead(404).end('nope');
+  });
   apiSrv = await listen(async (req, res) => {
     const json = (code, body) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     if (req.headers.authorization !== 'Bearer adp_test') return json(401, { message: 'bad token' });
@@ -31,8 +48,10 @@ before(async () => {
     if (req.url === '/api/v1/whoami') return json(200, { projectId: 'p1', projectName: 'Shop', scope: 'read_write', appUrl: 'https://specimo.test', features: { storeRuns: !globalThis.__free } });
     if (req.url.startsWith('/api/v1/projects/p1/parity/bundle')) {
       return json(200, {
-        version: 'approved', modes: [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4' }, { name: 'color.brand', type: 'color', cssVar: '--brand' }],
-        screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, states: ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } }],
+        version: 'approved', modes: globalThis.__modes ?? [], tokens: [{ name: 'space.4', type: 'spacing', cssVar: '--space-4' }, { name: 'color.brand', type: 'color', cssVar: '--brand' }],
+        screens: [{ key: 'checkout', name: 'Checkout', route: '/checkout', version: 3, states: globalThis.__states ?? ['default'], reference: { url: `${refUrl}/render/x` } }, { key: 'settings', name: 'Settings', route: null, version: 1, states: ['default'], reference: { url: `${refUrl}/render/y` } },
+          ...(globalThis.__cart ? [{ key: 'cart', name: 'Cart', route: '/cart', version: 2, states: ['default', 'empty', 'loading'], dataSets: [{ key: 'items', variants: ['typical', 'empty', 'many'] }], fixtures: { default: 'typical', empty: 'empty', loading: 'typical' }, reference: { url: `${refUrl}/render/cart` } }] : [])],
+        data: { items: { typical: [{ name: 'Apple' }, { name: 'Pear' }], empty: [], many: [{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }] } },
         missing: [{ key: 'profile', reason: 'no_approved_version' }],
         waivers: globalThis.__waivers ?? [],
       });
@@ -52,8 +71,9 @@ before(async () => {
 });
 after(() => [apiSrv, appSrv, refSrv].forEach((s) => s?.close()));
 
-function run(args, { config = {}, env = {} } = {}) {
+function run(args, { config = {}, env = {}, files = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'specimo-check-'));
+  for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), c); }
   fs.writeFileSync(path.join(dir, '.specimo.json'), JSON.stringify({ api: apiUrl, project: 'Shop', ...config }));
   const summary = path.join(dir, 'summary.md');
   posted = [];
@@ -175,4 +195,58 @@ test('Free plan: nothing is uploaded, the local report is still written, with a 
   assert.equal(posted.length, 0);
   assert.match(r.out, /not stored in Specimo on the Free plan/);
   assert.ok(fs.existsSync(path.join(r.dir, 'specimo-report', 'report.md')));
+});
+
+test('coverage: approved states not checked and an unchecked dark theme are warnings; desktop-only is a note', async () => {
+  appHtml = DESIGN;
+  globalThis.__states = ['default', 'empty', 'error'];
+  globalThis.__modes = [{ name: 'theme', modes: ['light', 'dark'] }];
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  globalThis.__states = undefined;
+  globalThis.__modes = undefined;
+  assert.equal(r.code, 0, r.err);
+  const cov = posted[0].results.filter((x) => x.category === 'coverage');
+  const states = cov.find((x) => x.screen === 'checkout');
+  assert.deepEqual(states.findings.map((f) => f.id), ['checkout|state:empty', 'checkout|state:error']);
+  assert.equal(states.severity, 'warning');
+  const all = cov.find((x) => x.screen === '*');
+  assert.deepEqual(all.findings.map((f) => [f.id, f.severity]), [['*|theme:dark', 'warning'], ['*|viewport:mobile', 'info']]);
+  assert.match(r.summary, /\| All screens \|/);
+  assert.match(r.summary, /"empty" state is in the design but wasn't checked/);
+  // Checking dark and mobile clears the theme notes; severity "off" silences states.
+  const r2 = await run(['--base-url', appUrl, '--screen', 'checkout', '--theme', 'light', '--theme', 'dark', '--viewport', 'desktop', '--viewport', 'mobile'], { config: { check: { checks: { states: { severity: 'off' } } } } });
+  assert.equal(r2.code, 0, r2.err);
+  assert.ok(!posted[0].results.some((x) => x.category === 'coverage'), JSON.stringify(posted[0].results.filter((x) => x.category === 'coverage')));
+});
+
+test('adapters: default, empty and loading states reproduced with mocks and fixture data; all match; states covered', async () => {
+  globalThis.__cart = true;
+  const adapter = `import { defineScreen } from ${JSON.stringify(new URL('../src/index.js', import.meta.url).href)};
+export default defineScreen({
+  screen: 'cart',
+  scenarios: {
+    default: async ({ goto, mock, fixture, ready }) => { await mock.json('**/api/cart', { items: fixture.items }); await goto(); await ready('li'); },
+    empty: async ({ goto, mock, fixture }) => { await mock.json('**/api/cart', { items: fixture.items }); await goto(); },
+    loading: async ({ goto, mock }) => { await mock.hold('**/api/cart'); await goto(); },
+  },
+});`;
+  const r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { screens: { cart: { adapter: './specimo/cart.specimo.mjs' } } } }, files: { 'specimo/cart.specimo.mjs': adapter } });
+  assert.equal(r.code, 0, r.out + r.err);
+  const visual = posted[0].results.filter((x) => x.category === 'visual');
+  assert.deepEqual(visual.map((x) => [x.scenario.state, x.scenario.fixture]).sort(), [['default', 'typical'], ['empty', 'empty'], ['loading', 'typical']]);
+  for (const v of visual) assert.deepEqual(v.findings.filter((f) => f.severity !== 'info').map((f) => f.message), [], `${v.scenario.state} matches`);
+  assert.ok(!posted[0].results.some((x) => x.category === 'coverage' && x.screen === 'cart'), 'every design state was checked');
+});
+
+test('adapters: a failing scenario is infra (exit 2); a state the design lacks is a note; a missing adapter file is infra', async () => {
+  globalThis.__cart = true;
+  const adapter = `export default { screen: 'cart', scenarios: { default: async ({ goto }) => { await goto(); throw new Error('login required'); }, error: async ({ goto }) => goto() } };`;
+  let r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { screens: { cart: { adapter: './a.mjs' } } } }, files: { 'a.mjs': adapter } });
+  assert.equal(r.code, 2, r.out + r.err);
+  const res = posted[0].results;
+  assert.match(res.find((x) => x.category === 'infra').findings[0].message, /The "default" scenario failed: login required/);
+  assert.ok(res.some((x) => x.category === 'coverage' && x.severity === 'info' && /"error" scenario, but the design has no such state/.test(x.findings[0].message)));
+  r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { screens: { cart: { adapter: './nope.mjs' } } } } });
+  assert.equal(r.code, 2);
+  assert.match(posted[0].results.find((x) => x.category === 'infra').findings[0].message, /Couldn't load the adapter \.\/nope\.mjs/);
 });

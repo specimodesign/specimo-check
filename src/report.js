@@ -20,12 +20,14 @@ export function renderMarkdown(r) {
     return { screen, worst, infra, findings, rs };
   });
   rows.sort((a, b) => Number(b.infra) - Number(a.infra) || rank[b.worst] - rank[a.worst]);
+  // Run-wide notes (screen "*") only get a row when they need attention.
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i].screen === '*' && rows[i].worst === 'info' && !rows[i].infra) rows.splice(i, 1);
   if (rows.length) {
     lines.push('| Screen | Result | Top findings |', '| --- | --- | --- |');
     for (const row of rows) {
       const result = row.infra ? 'could not run' : row.worst === 'info' ? 'matches the design' : `${row.findings.length} ${row.worst === 'error' ? 'blocking' : 'warning'}${row.findings.length === 1 ? '' : 's'}`;
       const top = row.findings.slice(0, 3).map((f) => `${SEV[f.severity]}: ${esc(f.element && f.element !== 'page' ? `${f.element}: ` : '')}${esc(f.message)}${f.where ? ` (${f.where})` : ''}`).join('<br>') || '';
-      const name = r.screenUrl ? `[${esc(row.screen)}](${r.screenUrl(row.screen)})` : esc(row.screen);
+      const name = row.screen === '*' ? 'All screens' : r.screenUrl ? `[${esc(row.screen)}](${r.screenUrl(row.screen)})` : esc(row.screen);
       lines.push(`| ${name} | ${result} | ${top} |`);
     }
     lines.push('');

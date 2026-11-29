@@ -78,6 +78,7 @@ const report = await runCheck({
   themes: opt.theme ?? check.themes,
   checks: check.checks,
   screenConfig,
+  configDir: cfgFile ? path.dirname(cfgFile) : process.cwd(),
   version: opt.version,
   upload: !opt['no-upload'] && canUpload,
   outDir: opt.out ?? check.out ?? 'specimo-report',
