@@ -51,6 +51,20 @@ export function applyPolicy(findings, severity) {
   return findings.map((f) => (severity === 'warning' && f.severity === 'error' ? { ...f, severity: 'warning' } : f));
 }
 
+const RANK = { off: 0, warning: 1, error: 2 };
+/**
+ * DSGN-200: effective checks = defaults ← repo config ← per-screen overrides, then raised to the project's minimum
+ * severities (set in Specimo; nothing can go below them).
+ */
+export function effectiveChecks(base, minimum = {}, override = {}) {
+  const out = mergeChecks({ ...base, ...Object.fromEntries(Object.entries(override).map(([k, v]) => [k, { ...(base[k] ?? {}), ...v }])) });
+  for (const [k, min] of Object.entries(minimum)) {
+    if (!out[k]) continue;
+    if ((RANK[out[k].severity] ?? 0) < (RANK[min] ?? 0)) out[k] = { ...out[k], severity: min, raisedByProject: true };
+  }
+  return out;
+}
+
 export function mergeChecks(checks = {}) {
   const out = {};
   for (const k of new Set([...Object.keys(DEFAULT_CHECKS), ...Object.keys(checks)])) out[k] = { ...(DEFAULT_CHECKS[k] ?? {}), ...(checks[k] ?? {}) };
@@ -153,12 +167,13 @@ function referenceUrl(screen, scenario, bundle) {
  */
 export async function runCheck(o) {
   const log = o.log ?? ((s) => process.stdout.write(`${s}\n`));
-  const checks = mergeChecks(o.checks);
+  let checks = mergeChecks(o.checks);
   const api = new Api(o.api, o.token, o.userAgent ?? 'specimo-check');
   const startedAt = new Date();
   const results = [];
   const images = new Map(); // result index → { expected, actual, diff }
   const testedStates = {}; // screen → states actually exercised (DSGN-194)
+  const screenOverrides = {}; // screen → .specimo.json check overrides (DSGN-200)
   const viewports = (o.viewports?.length ? o.viewports : ['desktop']).filter((v) => VIEWPORTS[v]);
   const themes = o.themes?.length ? o.themes : ['light'];
   const readyTimeout = o.readyTimeoutMs ?? 10000;
@@ -183,6 +198,9 @@ export async function runCheck(o) {
     infra('*', `Couldn't load the approved design from Specimo: ${e.message}`);
     return finish();
   }
+
+  // DSGN-200: the project's minimum policy applies to the whole run.
+  checks = effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {});
 
   // 2. Which screens: explicit list, else every screen with a route (from Specimo or .specimo.json).
   const routeOf = (s) => cfg[s.key]?.route ?? s.route;
@@ -213,6 +231,8 @@ export async function runCheck(o) {
   const tokenVars = (bundle.tokens ?? []).map((t) => t.cssVar);
   try {
     for (const s of targets) {
+      const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
+      if (cfg[s.key]?.checks) screenOverrides[s.key] = cfg[s.key].checks;
       // DSGN-192: an adapter reproduces the screen's states in the app; without one only the default state is checked.
       let scenarios = [{ state: 'default', run: null }];
       const adapterFile = cfg[s.key]?.adapter;
@@ -243,7 +263,7 @@ export async function runCheck(o) {
               await settle(page, holding ? 500 : readyTimeout);
               const snap = await page.evaluate(collectInPage, { tokenVars });
               const png = await fullPageShot(page, vp.width);
-              const axe = checks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
+              const axe = cks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
               return { snap, png, axe };
             };
             const shoot = async (url, what) => {
@@ -293,29 +313,29 @@ export async function runCheck(o) {
             }
             (testedStates[s.key] ??= new Set()).add(sc.state);
             // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
-            const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances, copy: checks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: checks.components.severity !== 'off' });
-            const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: checks.parity.pixelTolerance });
+            const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: cks.parity.tolerances, copy: cks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: cks.components.severity !== 'off' });
+            const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: cks.parity.pixelTolerance });
             const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
             for (const cat of ['copy', 'components']) {
-              const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), checks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
+              const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), cks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
               if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: cat, severity: worstSeverity(cf), findings: cf.slice(0, 200) });
             }
-            if (checks.tokens.severity !== 'off') {
-              const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), checks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
+            if (cks.tokens.severity !== 'off') {
+              const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), cks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
               if (tf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
             }
-            if (checks.accessibility.severity !== 'off') {
-              const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), checks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+            if (cks.accessibility.severity !== 'off') {
+              const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
               if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
             }
-            if (px.mismatchRatio > checks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${checks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${checks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
-            const vf = applyWaivers(applyPolicy(visualFindings, checks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
-            if (checks.parity.severity !== 'off') {
-              results.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), mismatchRatio: px.mismatchRatio, threshold: checks.parity.maxDiffRatio, findings: vf.slice(0, 200) });
+            if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
+            const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
+            if (cks.parity.severity !== 'off') {
+              results.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), mismatchRatio: px.mismatchRatio, threshold: cks.parity.maxDiffRatio, findings: vf.slice(0, 200) });
               images.set(results.length - 1, { expected: design.png, actual: impl.png, diff: px.diff });
             }
             const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
-            const cf = applyPolicy(idHints.map((f) => ({ ...f, severity: 'info' })), checks.coverage.severity);
+            const cf = applyPolicy(idHints.map((f) => ({ ...f, severity: 'info' })), cks.coverage.severity);
             if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: worstSeverity(cf), findings: cf.slice(0, 200) });
           } finally {
             await ctx.close().catch(() => undefined);
@@ -336,7 +356,8 @@ export async function runCheck(o) {
     for (const s of screens) {
       const done = new Set(['default', ...(testedStates[s.key] ?? [])]);
       const missing = (s.states ?? []).filter((st) => !done.has(st));
-      const sf = applyPolicy(missing.map((st) => ({ id: `${s.key}|state:${st}`, element: `state "${st}"`, property: 'state', expected: 'checked', actual: 'not checked', severity: 'warning', message: `The "${st}" state is in the design but wasn't checked: add a scenario adapter that reproduces it (see write_parity_adapters)` })), checks.states.severity);
+      const sc2 = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
+      const sf = applyPolicy(missing.map((st) => ({ id: `${s.key}|state:${st}`, element: `state "${st}"`, property: 'state', expected: 'checked', actual: 'not checked', severity: 'warning', message: `The "${st}" state is in the design but wasn't checked: add a scenario adapter that reproduces it (see write_parity_adapters)` })), sc2.states.severity);
       if (sf.length) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: worstSeverity(sf), findings: sf });
     }
     if (!screens.length) return;
@@ -350,7 +371,7 @@ export async function runCheck(o) {
 
   async function finish() {
     const exitCode = exitCodeFor(results);
-    const run = { source: 'ci', ...gitContext(o.env), policy: checks, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && results.length && api.token) {
       try {

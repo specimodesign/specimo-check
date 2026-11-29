@@ -56,6 +56,7 @@ before(async () => {
         data: { items: { typical: [{ name: 'Apple' }, { name: 'Pear' }], empty: [], many: [{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }] } },
         missing: [{ key: 'profile', reason: 'no_approved_version' }],
         waivers: globalThis.__waivers ?? [],
+        policy: { minimum: globalThis.__minimum ?? {} },
       });
     }
     if (req.method === 'POST' && req.url === '/api/v1/projects/p1/parity/runs') {
@@ -326,4 +327,31 @@ test('components and copy: look-alike markup instead of the design component; ch
   r = await run(['--base-url', appUrl, '--screen', 'checkout']);
   globalThis.__design = undefined;
   assert.ok(!posted[0].results.some((x) => x.category === 'components'));
+});
+
+test('policies: per-screen overrides apply, but the project minimum in Specimo can never be lowered', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  // Repo turns visual parity off for checkout: honoured without a project minimum.
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { screens: { checkout: { checks: { parity: { severity: 'off' } } } } } } });
+  assert.equal(r.code, 0);
+  assert.ok(!posted[0].results.some((x) => x.category === 'visual'));
+  assert.deepEqual(posted[0].policy.screens, { checkout: { parity: { severity: 'off' } } });
+  // The project requires parity at error: the override can't go below, and the run fails.
+  globalThis.__minimum = { parity: 'error' };
+  r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { screens: { checkout: { checks: { parity: { severity: 'off' } } } } } } });
+  globalThis.__minimum = undefined;
+  assert.equal(r.code, 1, r.out);
+  const v = posted[0].results.find((x) => x.category === 'visual');
+  assert.equal(v.severity, 'error');
+  assert.deepEqual(posted[0].policy.projectMinimum, { parity: 'error' });
+  assert.equal(posted[0].policy.parity.severity, 'error');
+});
+
+test('effectiveChecks: defaults ← repo ← screen, raised to the minimum', async () => {
+  const { effectiveChecks } = await import('../src/run.js');
+  const e = effectiveChecks({ parity: { severity: 'off' }, tokens: { severity: 'error' } }, { parity: 'warning', tokens: 'warning' }, { tokens: { severity: 'off' } });
+  assert.equal(e.parity.severity, 'warning');
+  assert.equal(e.parity.raisedByProject, true);
+  assert.equal(e.tokens.severity, 'warning', 'screen override off → raised to the minimum');
+  assert.equal(e.accessibility.severity, 'warning', 'defaults kept');
 });
