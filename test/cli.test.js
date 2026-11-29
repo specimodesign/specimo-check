@@ -34,9 +34,10 @@ before(async () => {
   refSrv = await listen((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/render/cart') return res.writeHead(200, { 'content-type': 'text/html' }).end(cartPage(u.searchParams.get('state'), u.searchParams.get('data')));
-    res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__a11y ? A11Y_DESIGN : globalThis.__design ?? DESIGN);
+    res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__designFor ? globalThis.__designFor(u.searchParams.get('locale')) : globalThis.__a11y ? A11Y_DESIGN : globalThis.__design ?? DESIGN);
   });
   appSrv = await listen((req, res) => {
+    if (globalThis.__appFor && (req.url.startsWith('/checkout') || /^\/[a-z]{2}\/checkout/.test(req.url))) return res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__appFor(req));
     if (req.url.startsWith('/checkout')) return res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml);
     if (req.url.startsWith('/cart')) return res.writeHead(200, { 'content-type': 'text/html' }).end(CART_APP);
     if (req.url.startsWith('/api/cart')) return res.writeHead(500, { 'content-type': 'application/json' }).end('{"message":"real backend is not available in CI"}');
@@ -59,6 +60,7 @@ before(async () => {
         missing: [{ key: 'profile', reason: 'no_approved_version' }],
         waivers: globalThis.__waivers ?? [],
         policy: { minimum: globalThis.__minimum ?? {} },
+        locales: globalThis.__locales ?? [],
       });
     }
     if (req.method === 'POST' && req.url === '/api/v1/projects/p1/parity/runs') {
@@ -567,4 +569,48 @@ export default defineScreen({ screen: 'cart', scenarios: {
   un = posted[0].results.filter((x) => x.findings?.some((f) => f.property === 'request'));
   assert.equal(un[0].findings[0].actual, 'blocked');
   assert.match(un[0].findings[0].message, /and was blocked/);
+});
+
+test('DSGN-219: accessibility stress — keyboard order, focus indicator and 200% text, as regressions against the design', async () => {
+  const STRESS = (body, css = '') => `<!doctype html><html lang="en"><title>Checkout</title><style>body{margin:0;font:16px/24px Arial}main{padding:24px}.note{width:220px;overflow:hidden}${css}</style><main><h1 data-specimo-id="title">Checkout</h1>${body}</main>`;
+  globalThis.__design = STRESS('<button data-specimo-id="back">Back</button><button data-specimo-id="pay">Pay now</button><p class="note" data-specimo-id="note">Free returns within thirty days</p>');
+  appHtml = STRESS('<button data-specimo-id="back" tabindex="2">Back</button><button data-specimo-id="pay" tabindex="1">Pay now</button><p class="note" data-specimo-id="note">Free returns within thirty days</p>', '.note{height:24px}[data-specimo-id=pay]:focus{outline:none}');
+  const t = Date.now();
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { accessibility: { stress: true } } } } });
+  const ms = Date.now() - t;
+  globalThis.__design = undefined;
+  assert.equal(r.code, 0, r.out + r.err);
+  const a11y = posted[0].results.filter((x) => x.category === 'a11y').flatMap((x) => x.findings);
+  const props = a11y.map((f) => f.property);
+  assert.ok(props.includes('focus order'), JSON.stringify(a11y.map((f) => f.message)));
+  assert.match(a11y.find((f) => f.property === 'focus order').message, /design back → pay, app pay → back/);
+  assert.ok(a11y.some((f) => f.property === 'focus indicator' && /Pay now/.test(f.element)), JSON.stringify(a11y.map((f) => f.message)));
+  assert.ok(a11y.some((f) => f.property === 'text resize' && f.element === 'note'), JSON.stringify(a11y.map((f) => f.message)));
+  console.log(`# stress run ${ms} ms`);
+  // Off by default: the same app without the option reports none of these.
+  const t2 = Date.now();
+  const r2 = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  console.log(`# without stress ${Date.now() - t2} ms`);
+  assert.ok(!posted[0].results.flatMap((x) => x.findings ?? []).some((f) => ['focus order', 'text resize', 'focus indicator'].includes(f.property)));
+  assert.equal(r2.code, 0);
+});
+
+test('DSGN-220: copy per locale — reference in each locale, app told the locale, findings tagged with it', async () => {
+  const words = { en: 'Pay now', de: 'Jetzt bezahlen' };
+  globalThis.__locales = [{ locale: 'en', isDefault: true, rtl: false }, { locale: 'de', isDefault: false, rtl: false }];
+  globalThis.__designFor = (loc) => DESIGN.replace('>Pay now<', `>${words[loc] ?? words.en}<`);
+  // The app's German copy is wrong ("Bezahlen" instead of "Jetzt bezahlen"); its English copy is right.
+  globalThis.__appFor = (req) => DESIGN.replace('>Pay now<', (req.headers['accept-language'] ?? '').startsWith('de') ? '>Bezahlen<' : '>Pay now<');
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { locales: 'all', checks: { copy: { severity: 'warning' } } } } });
+  assert.equal(r.code, 0, r.out + r.err);
+  const copy = posted[0].results.filter((x) => x.category === 'copy');
+  assert.deepEqual(copy.map((x) => x.scenario.locale), ['de'], JSON.stringify(posted[0].results.map((x) => [x.category, x.scenario?.locale])));
+  assert.match(copy[0].findings[0].message, /Bezahlen.*Jetzt bezahlen/);
+  assert.match(r.out, /checkout · default · desktop · light · de:/);
+  // A route prefix instead of Accept-Language, and a locale the project doesn't have.
+  globalThis.__appFor = (req) => DESIGN.replace('>Pay now<', req.url.startsWith('/de/') ? '>Jetzt bezahlen<' : '>Pay now<');
+  r = await run(['--base-url', appUrl, '--screen', 'checkout', '--locale', 'de', '--locale', 'fr'], { config: { check: { localePath: '/{locale}/{route}', checks: { copy: { severity: 'warning' } } } } });
+  globalThis.__locales = undefined; globalThis.__designFor = undefined; globalThis.__appFor = undefined;
+  assert.ok(!posted[0].results.some((x) => x.category === 'copy' && x.scenario.locale === 'de'), 'German copy right via /de/ prefix');
+  assert.match(JSON.stringify(posted[0].results), /Locale fr isn't in the project's Strings/);
 });

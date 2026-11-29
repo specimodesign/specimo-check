@@ -22,6 +22,7 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --viewport <name>    desktop | tablet | mobile (repeatable; default from .specimo.json or desktop)
   --theme <name>       light | dark (repeatable; default light)
   --version <v>        approved (default) | latest — compare with drafts under review
+  --locale <code>      Check in this locale too (repeatable; or check.locales: ["de"] / "all" from Strings)
   --all                Every approved screen with a route (ignores --affected and check.only; for nightly runs)
   --workers <n>        Scenarios rendered in parallel, each in its own browser context (default: CPUs − 1, max 4)
   --shard <i/n>        Check every n-th screen; shards of one CI run merge into one Specimo run
@@ -69,7 +70,7 @@ const { values: opt } = parseArgs({
   allowPositionals: true,
   options: {
     'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
-    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
+    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, locale: { type: 'string', multiple: true }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
     help: { type: 'boolean', short: 'h' }, 'show-version': { type: 'boolean', short: 'v' },
   },
 });
@@ -127,6 +128,8 @@ const report = await runCheck({
   shard,
   componentConfig: check.components,
   adapterConfig: check.adapters,
+  locales: opt.locale ?? check.locales,
+  localePath: check.localePath,
   bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,
   themes: opt.theme ?? check.themes,

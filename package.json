@@ -1,6 +1,6 @@
 {
   "name": "@specimo/check",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Specimo shipped-UI parity check: renders the approved design and your app in the same browser and reports what differs, element by element.",
   "type": "module",
   "main": "./src/index.js",

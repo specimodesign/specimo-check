@@ -14,7 +14,7 @@ import { selectAffected } from './affected.js';
 import { buildImportGraph } from './graph.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
-import { axeViolations, a11yFindings } from './a11y.js';
+import { axeViolations, a11yFindings, focusWalk, layoutStress, stressFindings } from './a11y.js';
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
 export const DEFAULT_CHECKS = {
@@ -39,7 +39,7 @@ const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
 
 /** Same key as the API (parity.service fingerprintOf): one finding of one scenario on one design version. */
-export const fingerprintOf = (version, scenario, category, findingId) => `v${version ?? 0}|${[scenario.state, scenario.fixture ?? '', scenario.theme, scenario.viewport].join('|')}|${category}|${findingId}`;
+export const fingerprintOf = (version, scenario, category, findingId) => `v${version ?? 0}|${[scenario.state, scenario.fixture ?? '', scenario.theme, scenario.viewport, ...(scenario.locale ? [scenario.locale] : [])].join('|')}|${category}|${findingId}`;
 
 /** Findings a designer accepted in Specimo stay visible but count as info. */
 export function applyWaivers(findings, waivers, screen, version, scenario, category) {
@@ -176,6 +176,7 @@ function referenceUrl(screen, scenario, bundle) {
   u.searchParams.set('state', scenario.state);
   u.searchParams.set('motion', 'reduce');
   if (scenario.fixture) u.searchParams.set('data', scenario.fixture);
+  if (scenario.locale) u.searchParams.set('locale', scenario.locale);
   if (scenario.theme === 'dark') {
     u.searchParams.set('scheme', 'dark');
     const themeCol = (bundle.modes ?? []).find((c) => /^(theme|color|colour|scheme|mode)s?$/i.test(c.name) && c.modes.includes('dark'));
@@ -239,6 +240,11 @@ export async function runCheck(o) {
 
   // DSGN-200: the project's minimum policy applies to the whole run.
   checks = effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {});
+  // DSGN-220: a locale dimension when asked for (--locale, check.locales: [..] or "all" = every locale in Strings).
+  const wantLocales = o.locales === 'all' ? (bundle.locales ?? []).map((l) => l.locale) : Array.isArray(o.locales) ? o.locales : [];
+  const unknownLocales = wantLocales.filter((l) => bundle.locales && !bundle.locales.some((x) => x.locale === l));
+  if (unknownLocales.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: `Locale${unknownLocales.length > 1 ? 's' : ''} ${unknownLocales.join(', ')} ${unknownLocales.length > 1 ? 'aren\'t' : 'isn\'t'} in the project's Strings, so the design shows its default copy there` }] });
+  const locales = wantLocales.length ? wantLocales : [null];
 
   // 2. Which screens: explicit list, else every screen with a route (from Specimo or .specimo.json).
   const routeOf = (s) => cfg[s.key]?.route ?? s.route;
@@ -322,13 +328,14 @@ export async function runCheck(o) {
       }
       for (const sc of scenarios) {
         const variant = sc.fixture ?? s.fixtures?.[sc.state] ?? (sc.state === 'empty' ? 'empty' : 'typical');
-        for (const vpName of viewports) for (const theme of themes) jobs.push({ s, cks, sc, variant, vpName, theme });
+        for (const vpName of viewports) for (const theme of themes) for (const locale of locales) jobs.push({ s, cks, sc, variant, vpName, theme, locale });
       }
     }
-    const runJob = async ({ s, cks, sc, variant, vpName, theme }, out) => {
+    const runJob = async ({ s, cks, sc, variant, vpName, theme, locale }, out) => {
       const vp = VIEWPORTS[vpName];
-      const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, width: vp.width, height: vp.height };
-      const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light' });
+      const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, ...(locale ? { locale } : {}), width: vp.width, height: vp.height };
+      // DSGN-220: per-locale runs give the app the locale through the browser and Accept-Language (or a route prefix).
+      const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: locale ?? 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light', ...(locale ? { extraHTTPHeaders: { 'accept-language': locale } } : {}) });
       try {
         const capture = async (page, holding) => {
           await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
@@ -337,7 +344,14 @@ export async function runCheck(o) {
           const snap = await page.evaluate(collectInPage, { tokenVars });
           const png = await fullPageShot(page, vp.width);
           const axe = cks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
-          return { snap, png, axe };
+          // DSGN-219: stress passes (opt-in: checks.accessibility.stress = true or ["focus","text","rtl"]). They run last:
+          // text and RTL change the page, so the snapshot and screenshot above are taken first.
+          const want = cks.accessibility.severity === 'off' ? [] : cks.accessibility.stress === true ? ['focus', 'text', 'rtl'] : Array.isArray(cks.accessibility.stress) ? cks.accessibility.stress : [];
+          const stress = {};
+          if (want.includes('focus')) stress.focus = await focusWalk(page).catch(() => null);
+          if (want.includes('rtl')) stress.rtl = await layoutStress(page, { rtl: true }).catch(() => null);
+          if (want.includes('text')) stress.text = await layoutStress(page, { textScale: 2, rtl: false }).catch(() => null);
+          return { snap, png, axe, stress };
         };
         const shoot = async (url, what) => {
           const page = await ctx.newPage();
@@ -356,7 +370,8 @@ export async function runCheck(o) {
           const hold = mock.hold;
           mock.hold = (pattern) => { held = true; return hold(pattern); };
           const goto = async (p = routeOf(s)) => {
-            const target = new URL(p, o.baseURL).toString();
+            const localized = locale && o.localePath ? o.localePath.replace('{locale}', locale).replace('{route}', p.replace(/^\//, '')) : p;
+            const target = new URL(localized, o.baseURL).toString();
             const res = await page.goto(target, { waitUntil: 'load', timeout: readyTimeout * 3 });
             if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
             return res;
@@ -420,7 +435,7 @@ export async function runCheck(o) {
           if (tf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
         }
         if (cks.accessibility.severity !== 'off') {
-          const af = applyWaivers(applyPolicy(a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+          const af = applyWaivers(applyPolicy([...a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), ...stressFindings(s.key, design.stress ?? {}, impl.stress ?? {})], cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
           if (af.length) out.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
         }
         if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
@@ -444,7 +459,7 @@ export async function runCheck(o) {
         const i = next++;
         const j = jobs[i];
         await runJob(j, outs[i]);
-        log(`  ${j.s.key} · ${j.sc.state} · ${j.vpName} · ${j.theme}: ${describe(outs[i])}`);
+        log(`  ${j.s.key} · ${j.sc.state} · ${j.vpName} · ${j.theme}${j.locale ? ` · ${j.locale}` : ''}: ${describe(outs[i])}`);
       }
     };
     await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, jobs.length)) }, worker));
