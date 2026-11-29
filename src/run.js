@@ -12,6 +12,8 @@ import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { selectAffected } from './affected.js';
 import { buildImportGraph } from './graph.js';
+import { readNativeSnapshots, toEngineSnapshot, dominantColorsInPage } from './native.js';
+import { deltaE } from './compare.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
 import { axeViolations, a11yFindings, focusWalk, layoutStress, stressFindings } from './a11y.js';
@@ -245,6 +247,98 @@ export async function runCheck(o) {
   const unknownLocales = wantLocales.filter((l) => bundle.locales && !bundle.locales.some((x) => x.locale === l));
   if (unknownLocales.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: `Locale${unknownLocales.length > 1 ? 's' : ''} ${unknownLocales.join(', ')} ${unknownLocales.length > 1 ? 'aren\'t' : 'isn\'t'} in the project's Strings, so the design shows its default copy there` }] });
   const locales = wantLocales.length ? wantLocales : [null];
+
+  // DSGN-215/216: native apps — compare the platform helper's snapshots with the design rendered at the same size.
+  if (o.native) {
+    const { snapshots, errors } = readNativeSnapshots(o.native.dir, o.native.platform);
+    for (const e of errors) infra('*', e);
+    const chromium = o.chromium ?? (await import('playwright-core')).chromium;
+    let browser;
+    try {
+      browser = await chromium.launch();
+    } catch (e) {
+      infra('*', `Couldn't start Chromium: ${e.message.split('\n')[0]}. Run \`npx playwright install chromium\`.`);
+      return finish();
+    }
+    const tokenVars = (bundle.tokens ?? []).map((t) => t.cssVar);
+    const want = o.screens?.length ? new Set(o.screens) : null;
+    try {
+      for (const snap of snapshots) {
+        if (want && !want.has(snap.screen)) continue;
+        const s = bundle.screens.find((x) => x.key === snap.screen);
+        if (!s) {
+          results.push({ screen: snap.screen, category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: `${snap.file}: screen "${snap.screen}" has no approved design in Specimo to compare with` }] });
+          continue;
+        }
+        const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
+        const scenario = { state: snap.state ?? 'default', theme: snap.theme ?? 'light', viewport: `${snap.platform}-${snap.width}`, width: snap.width, height: snap.height };
+        const ctx = await browser.newContext({ viewport: { width: snap.width, height: snap.height }, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: scenario.theme === 'dark' ? 'dark' : 'light' });
+        try {
+          let design;
+          try {
+            const page = await ctx.newPage();
+            const res = await page.goto(referenceUrl(s, scenario, bundle), { waitUntil: 'load', timeout: readyTimeout * 3 });
+            if (res && res.status() >= 400) throw new Error(`The approved design answered HTTP ${res.status()}`);
+            await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
+            await settle(page, readyTimeout);
+            design = { snap: await page.evaluate(collectInPage, { tokenVars }), png: await fullPageShot(page, snap.width) };
+            await page.close();
+          } catch (e) {
+            infra(s.key, `Couldn't render the approved design: ${e.message.split('\n')[0]}`, { scenario });
+            continue;
+          }
+          (testedStates[s.key] ??= new Set()).add(scenario.state);
+          const cmp = compareSnapshots({ design: design.snap, impl: toEngineSnapshot(snap), bundleTokens: bundle.tokens, tolerances: { sizePx: 4, sizeRatio: 0.06, ...(cks.parity.tolerances ?? {}) }, onlyKnownStyles: true, native: true, copy: cks.copy.severity === 'off' ? false : 'static', components: false });
+          const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
+          let px = null;
+          // Native snapshots carry no CSS: compare each control's dominant background colour in the two images instead.
+          if (snap.png) {
+            const controls = cmp.pairs.filter(({ design: d }) => ['button', 'link'].includes(d.role ?? '') && d.styles['background-color'] && !/rgba\(0, 0, 0, 0\)|transparent/.test(d.styles['background-color']));
+            if (controls.length) {
+              const cp = await ctx.newPage();
+              try {
+                const dc = await cp.evaluate(dominantColorsInPage, { png: design.png.toString('base64'), rects: controls.map(({ design: d }) => [d.rect.x, d.rect.y, d.rect.w, d.rect.h]) });
+                const ic = await cp.evaluate(dominantColorsInPage, { png: snap.png.toString('base64'), rects: controls.map(({ impl: i }) => [i.rect.x, i.rect.y, i.rect.w, i.rect.h]) });
+                controls.forEach(({ design: d }, k) => {
+                  if (dc[k] && ic[k] && deltaE(dc[k], ic[k]) > 8) visualFindings.push({ id: `${d.id ?? d.name ?? k}|background-color`, element: d.name ? `${d.role} “${d.name}”` : d.role, property: 'background-color', expected: dc[k], actual: ic[k], severity: 'warning', message: `${d.role} “${d.name ?? ''}” background looks ${ic[k]} in the app, design ${dc[k]}` });
+                });
+              } finally {
+                await cp.close().catch(() => undefined);
+              }
+            }
+          }
+          if (snap.png) {
+            px = await pixelCompare(ctx, design.png, snap.png, { tolerance: cks.parity.pixelTolerance });
+            // Native text renders with the platform's font engine, so pixels never match the web render exactly: the diff is
+            // evidence (images attached), a finding only when the team sets checks.parity.nativeMaxDiffRatio.
+            const nMax = cks.parity.nativeMaxDiffRatio;
+            if (nMax !== undefined && px.mismatchRatio > nMax) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${nMax * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${nMax * 100}%)` });
+          }
+          if (cks.copy.severity !== 'off') {
+            const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'copy').map(({ category: _c, ...f }) => f), cks.copy.severity), bundle.waivers, s.key, s.version, scenario, 'copy');
+            if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'copy', severity: worstSeverity(cf), findings: cf });
+          }
+          if (cks.accessibility.severity !== 'off') {
+            const af = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+            if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af });
+          }
+          if (cks.parity.severity !== 'off') {
+            const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
+            results.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), ...(px ? { mismatchRatio: px.mismatchRatio, threshold: cks.parity.maxDiffRatio } : {}), findings: vf.slice(0, 200) });
+            if (px) images.set(results.length - 1, { expected: design.png, actual: snap.png, diff: px.diff });
+          }
+          const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
+          if (idHints.length && cks.coverage.severity !== 'off') results.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: 'info', findings: idHints.map((f) => ({ ...f, severity: 'info', message: f.message.replace('add data-specimo-id', 'add accessibilityIdentifier / testTag') })).slice(0, 200) });
+        } finally {
+          await ctx.close().catch(() => undefined);
+        }
+        log(`  ${s.key} · ${scenario.state} · ${scenario.viewport} · ${scenario.theme}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.viewport === scenario.viewport && r.scenario?.state === scenario.state && r.scenario?.theme === scenario.theme))}`);
+      }
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
+    return finish();
+  }
 
   // 2. Which screens: explicit list, else every screen with a route (from Specimo or .specimo.json).
   const routeOf = (s) => cfg[s.key]?.route ?? s.route;

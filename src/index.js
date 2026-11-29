@@ -6,3 +6,4 @@ export { defineScreen, makeMock, fixtureFor } from './adapter.js';
 export { lintPaths, lintText, tokenValues } from './lint.js';
 export { selectAffected, globToRegExp, routeOfFile, referencedKeys } from './affected.js';
 export { buildImportGraph, importersOf, resolveSpec, importsOf, loadAliases } from './graph.js';
+export { readNativeSnapshots, toEngineSnapshot } from './native.js';

@@ -23,6 +23,8 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --theme <name>       light | dark (repeatable; default light)
   --version <v>        approved (default) | latest — compare with drafts under review
   --locale <code>      Check in this locale too (repeatable; or check.locales: ["de"] / "all" from Strings)
+  --native <platform>  ios | android: compare the snapshots your app's Specimo tests wrote (no --base-url needed)
+  --snapshots <dir>    Where those snapshots are (default specimo-snapshots)
   --all                Every approved screen with a route (ignores --affected and check.only; for nightly runs)
   --workers <n>        Scenarios rendered in parallel, each in its own browser context (default: CPUs − 1, max 4)
   --shard <i/n>        Check every n-th screen; shards of one CI run merge into one Specimo run
@@ -70,7 +72,7 @@ const { values: opt } = parseArgs({
   allowPositionals: true,
   options: {
     'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
-    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, locale: { type: 'string', multiple: true }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
+    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, native: { type: 'string' }, snapshots: { type: 'string' }, locale: { type: 'string', multiple: true }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
     help: { type: 'boolean', short: 'h' }, 'show-version': { type: 'boolean', short: 'v' },
   },
 });
@@ -88,7 +90,8 @@ const api = (opt.api || process.env.SPECIMO_API || cfg.api || DEFAULT_API).repla
 const token = opt.token || process.env.SPECIMO_TOKEN || readJson(CRED_FILE)?.[api]?.token;
 if (!token) die('no token. Set SPECIMO_TOKEN (a project token from Specimo → Project → Connect agent) or run `specimo login`.');
 const baseURL = opt['base-url'] || process.env.SPECIMO_BASE_URL || check.baseURL;
-if (!baseURL) die('where does your app run? Pass --base-url http://localhost:3000 or set check.baseURL in .specimo.json.');
+if (opt.native && !['ios', 'android'].includes(opt.native)) die('--native takes ios or android');
+if (!baseURL && !opt.native) die('where does your app run? Pass --base-url http://localhost:3000 or set check.baseURL in .specimo.json.');
 
 // The token belongs to one project.
 let who;
@@ -129,6 +132,7 @@ const report = await runCheck({
   componentConfig: check.components,
   adapterConfig: check.adapters,
   locales: opt.locale ?? check.locales,
+  native: opt.native ? { platform: opt.native, dir: path.resolve(opt.snapshots ?? check.native?.snapshots ?? 'specimo-snapshots') } : undefined,
   localePath: check.localePath,
   bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,

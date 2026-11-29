@@ -614,3 +614,53 @@ test('DSGN-220: copy per locale — reference in each locale, app told the local
   assert.ok(!posted[0].results.some((x) => x.category === 'copy' && x.scenario.locale === 'de'), 'German copy right via /de/ prefix');
   assert.match(JSON.stringify(posted[0].results), /Locale fr isn't in the project's Strings/);
 });
+
+test('DSGN-215/216: native snapshots — clean when it matches; missing button, changed heading and recoloured button caught', async () => {
+  const { chromium } = await import('playwright-core');
+  const browser = await chromium.launch();
+  // A "native" snapshot made from the design itself (what a matching app would report), optionally changed.
+  const snapshotOf = async (html, { dropPay = false, heading = 'Checkout' } = {}) => {
+    const page = await browser.newPage({ viewport: { width: 402, height: 600 } });
+    await page.setContent(html);
+    const box = async (sel) => { const b = await page.locator(sel).boundingBox(); return [b.x, b.y, b.width, b.height]; };
+    const elements = [{ id: 'title', role: 'text', label: heading, text: heading, frame: await box('h1') }];
+    if (!dropPay) elements.push({ id: 'pay', role: 'button', label: 'Pay now', frame: await box('button') });
+    const png = await page.screenshot({ type: 'png' });
+    await page.close();
+    return { json: JSON.stringify({ format: 1, platform: 'ios', screen: 'checkout', state: 'default', theme: 'light', width: 402, height: 600, image: 'checkout.default.light.ios.png', elements }), png };
+  };
+  const runNative = async (snap, config = {}) => run(['--native', 'ios', '--snapshots', 'snaps', '--screen', 'checkout'], { config, files: { 'snaps/checkout.default.light.ios.specimo.json': snap.json, 'snaps/checkout.default.light.ios.png': snap.png } });
+  try {
+    let r = await runNative(await snapshotOf(DESIGN));
+    assert.equal(r.code, 0, r.out + r.err);
+    const blocking = posted[0].results.flatMap((x) => x.findings ?? []).filter((f) => f.severity !== 'info');
+    assert.deepEqual(blocking, [], JSON.stringify(blocking));
+    assert.equal(posted[0].results.find((x) => x.category === 'visual').scenario.viewport, 'ios-402');
+    r = await runNative(await snapshotOf(DESIGN.replace(/<button[^]*?<\/button>/, ''), { dropPay: true }));
+    assert.equal(r.code, 0, 'warnings by default, like the web check');
+    assert.match(JSON.stringify(posted[0].results), /button “Pay now” \[pay\] is in the design but not in the implementation/);
+    r = await runNative(await snapshotOf(DESIGN, { heading: 'Basket' }), { check: { checks: { copy: { severity: 'warning' } } } });
+    assert.ok(posted[0].results.some((x) => x.category === 'copy' && /Basket/.test(JSON.stringify(x.findings))), JSON.stringify(posted[0].results));
+    r = await runNative(await snapshotOf(DESIGN.replace('background:var(--brand)', 'background:#e11d48')));
+    const bg = posted[0].results.flatMap((x) => x.findings ?? []).find((f) => f.property === 'background-color');
+    assert.ok(bg, JSON.stringify(posted[0].results.flatMap((x) => x.findings ?? [])));
+    // No snapshots: never a pass.
+    r = await run(['--native', 'android', '--snapshots', 'nothing-here']);
+    assert.equal(r.code, 2);
+    assert.match(r.out, /Couldn't read the snapshot folder|No \*\.specimo\.json snapshots/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('native snapshot mapping: switch is a checkbox, labels name elements, duplicate controls dropped', async () => {
+  const { toEngineSnapshot } = await import('../src/native.js');
+  const e = toEngineSnapshot({ width: 400, height: 800, elements: [
+    { role: 'switch', label: '', frame: [10, 10, 60, 30] }, { role: 'switch', label: '', frame: [10, 10, 62, 30] },
+    { role: 'textbox', label: '', placeholder: 'Email', frame: [0, 50, 300, 44] }, { role: 'text', label: 'Hello', frame: [0, 0, 50, 20] },
+  ] }).elements;
+  assert.equal(e.length, 3, 'the duplicate switch is dropped');
+  assert.equal(e[0].role, 'checkbox');
+  assert.equal(e[1].name, 'Email');
+  assert.deepEqual([e[2].role, e[2].name, e[2].text], [null, 'Hello', 'Hello']);
+});

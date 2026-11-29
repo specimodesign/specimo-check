@@ -78,7 +78,7 @@ export const labelOf = (e) => {
  * Pairs design elements with implementation elements: data-specimo-id, then role + accessible name, then tag + own text,
  * then component + position among same-component elements. Each implementation element is used once.
  */
-export function matchElements(design, impl) {
+export function matchElements(design, impl, opts = {}) {
   const used = new Set();
   const pairs = [];
   const missing = [];
@@ -98,6 +98,10 @@ export function matchElements(design, impl) {
     ['role-name', (e) => (e.role && e.name ? `${e.role}|${norm(e.name)}` : null)],
     ['tag-text', (e) => (e.text ? `${e.tag}|${norm(e.text)}` : null)],
     ['role-path', (e) => (e.role ? `${e.role}|${e.path}` : null)],
+    // DSGN-215/216: native snapshots have no tags or paths: pair by visible text whatever the element, then by role in
+    // order for input controls only (the second text field with the second text field); headings and buttons must match
+    // by their text, so a changed label is reported.
+    ...(opts.native ? [['text', (e) => (e.text || e.name ? norm(e.text || e.name) : null)], ['role-order', (e) => (['textbox', 'checkbox', 'switch', 'combobox', 'slider', 'radio', 'searchbox'].includes(e.role ?? '') ? e.role : null)]] : []),
   ];
   for (const [how, keyOf] of strategies) {
     const buckets = new Map();
@@ -137,7 +141,7 @@ const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
 export function compareSnapshots(o) {
   const tol = { ...DEFAULT_TOLERANCES, ...(o.tolerances ?? {}) };
   const tokens = tokenIndex(o.bundleTokens, o.design.tokens ?? {});
-  const { pairs, missing, extraIds } = matchElements(o.design.elements, o.impl.elements);
+  const { pairs, missing, extraIds } = matchElements(o.design.elements, o.impl.elements, { native: o.native });
   const findings = [];
   const keyOf = (d) => d.id ?? `${d.role ?? d.tag}:${norm(d.name || d.text).slice(0, 40)}:${d.path}`;
   const add = (d, property, expected, actual, extra = {}) => {
@@ -146,6 +150,8 @@ export function compareSnapshots(o) {
   };
 
   for (const d of missing) {
+    // Native apps have no accessibility element for a layout container without text (form, card, label wrapper).
+    if (o.native && !IMPORTANT_ROLES.has(d.role) && !(d.text ?? '').trim()) continue;
     const important = !!d.id || IMPORTANT_ROLES.has(d.role);
     add(d, 'presence', 'present', 'missing', { severity: important ? 'error' : 'warning', message: `${labelOf(d)} is in the design but not in the implementation` });
   }
@@ -165,9 +171,14 @@ export function compareSnapshots(o) {
       const dt = norm(d.text || (['button', 'link', 'heading'].includes(d.role) ? d.name : '')), it = norm(i.text || (['button', 'link', 'heading'].includes(i.role) ? i.name : ''));
       if (dt && dt !== it) findings.push({ id: `${keyOf(d)}|copy`, element: labelOf(d), component: d.specimoComponent || d.component || undefined, property: 'text', expected: (d.text || d.name).slice(0, 120), actual: (i.text || i.name || '(empty)').slice(0, 120), severity: 'warning', message: `text "${(i.text || i.name || '').slice(0, 60)}", design "${(d.text || d.name).slice(0, 60)}"`, category: 'copy' });
     }
-    const ds = d.styles, is = i.styles;
+    // DSGN-215/216: native snapshots carry no CSS; compare only the style properties the implementation reports.
+    const ds = d.styles, is = o.onlyKnownStyles ? { ...d.styles, ...Object.fromEntries(Object.entries(i.styles ?? {}).filter(([, v]) => v !== undefined && v !== null)) } : i.styles;
     // Size (position depends on surrounding content; size is what the design fixes).
-    for (const [prop, a, b] of [['width', d.rect.w, i.rect.w], ['height', d.rect.h, i.rect.h]]) {
+    // Native text sizes to its content (web blocks fill the line): compare sizes of controls only there.
+    // Native accessibility frames cover a control's own view; only an id on the styled view (what Specimo's exports emit)
+    // gives the full box, so native sizes are compared for id-paired controls only.
+    const sized = !o.native || (how === 'id' && (['button', 'textbox', 'link', 'img', 'combobox', 'slider'].includes(d.role ?? '') || ['button', 'input', 'img', 'select', 'textarea'].includes(d.tag)));
+    for (const [prop, a, b] of sized ? [['width', d.rect.w, i.rect.w], ['height', d.rect.h, i.rect.h]] : []) {
       if (Math.abs(a - b) > Math.max(tol.sizePx, a * tol.sizeRatio)) add(d, prop, `${a}px`, `${b}px`);
     }
     // Box: padding, border width, radius — grouped when all sides agree.
@@ -231,7 +242,7 @@ export function compareSnapshots(o) {
     missing: missing.length,
     extraIds,
   };
-  return { findings, coverage };
+  return { findings, coverage, pairs };
 }
 
 /** Worst severity of a set of findings ('info' when empty). */
