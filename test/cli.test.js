@@ -159,3 +159,9 @@ test('policy, exit codes, git context and markdown helpers', () => {
   assert.match(md, /a\\\|b/);
   assert.match(md, /x \\\| y \(desktop\/light\)/);
 });
+
+test('--json through a pipe is never truncated (stdout flushed before exit)', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout', '--json', '--no-upload', '--viewport', 'desktop', '--viewport', 'tablet', '--viewport', 'mobile', '--theme', 'light', '--theme', 'dark']);
+  assert.doesNotThrow(() => JSON.parse(r.out), `parsable JSON of ${r.out.length} bytes`);
+});

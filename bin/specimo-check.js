@@ -39,7 +39,8 @@ const { values: opt } = parseArgs({
 if (opt.help) { process.stdout.write(HELP); process.exit(0); }
 if (opt['show-version']) { process.stdout.write(`${VERSION}\n`); process.exit(0); }
 
-const die = (msg) => { process.stderr.write(`specimo check: ${msg}\n`); process.exit(2); };
+// Synchronous write, so the message is never lost to the exit.
+const die = (msg) => { fs.writeSync(2, `specimo check: ${msg}\n`); process.exit(2); };
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const findUp = (name, dir = process.cwd()) => { for (let d = dir; ; d = path.dirname(d)) { const f = path.join(d, name); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } };
 const cfgFile = findUp('.specimo.json');
@@ -82,6 +83,7 @@ const report = await runCheck({
   userAgent: `specimo-check/${VERSION}`,
   log: opt.json ? () => undefined : (s) => process.stdout.write(`${s}\n`),
 });
-if (opt.json) process.stdout.write(`${JSON.stringify({ ...report, markdown: undefined }, null, 2)}\n`);
-else process.stdout.write(`\n${report.markdown}\n`);
-process.exit(report.exitCode);
+// Exit only once stdout is flushed: a pipe (CI, `| jq`) would otherwise get a truncated report.
+const text = opt.json ? `${JSON.stringify({ ...report, markdown: undefined }, null, 2)}\n` : `\n${report.markdown}\n`;
+process.exitCode = report.exitCode;
+process.stdout.write(text, () => process.exit(report.exitCode));
