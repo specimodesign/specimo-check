@@ -158,6 +158,13 @@ export function compareSnapshots(o) {
     }
     // DSGN-195: a name the design gives (button, link, field, image…) must survive into the app.
     if (d.name && !i.name && IMPORTANT_ROLES.has(d.role)) findings.push({ id: `${keyOf(d)}|accessible-name`, element: labelOf(d), property: 'accessible-name', expected: d.name, actual: '(none)', severity: 'error', message: `${labelOf(d)} has no accessible name in the app (the design calls it "${d.name.slice(0, 60)}")`, category: 'a11y' });
+    // DSGN-198: the design uses a design-system component here; the app should render that component (marked), not look-alike markup.
+    if (o.components && d.specimoComponent && i.specimoComponent !== d.specimoComponent) findings.push({ id: `${keyOf(d)}|component`, element: labelOf(d), property: 'component', expected: d.specimoComponent, actual: i.specimoComponent ?? 'custom markup', severity: 'warning', message: `${labelOf(d)} should be the "${d.specimoComponent}" component; the app renders ${i.specimoComponent ? `"${i.specimoComponent}"` : 'its own markup'} (use the mapped component, which carries data-specimo-component="${d.specimoComponent}")`, category: 'components' });
+    // DSGN-197: copy. Static design text always; text from mock data only when an adapter feeds the same data.
+    if (o.copy && (!d.bound || o.copy === 'all')) {
+      const dt = norm(d.text || (['button', 'link', 'heading'].includes(d.role) ? d.name : '')), it = norm(i.text || (['button', 'link', 'heading'].includes(i.role) ? i.name : ''));
+      if (dt && dt !== it) findings.push({ id: `${keyOf(d)}|copy`, element: labelOf(d), property: 'text', expected: (d.text || d.name).slice(0, 120), actual: (i.text || i.name || '(empty)').slice(0, 120), severity: 'warning', message: `text "${(i.text || i.name || '').slice(0, 60)}", design "${(d.text || d.name).slice(0, 60)}"`, category: 'copy' });
+    }
     const ds = d.styles, is = i.styles;
     // Size (position depends on surrounding content; size is what the design fixes).
     for (const [prop, a, b] of [['width', d.rect.w, i.rect.w], ['height', d.rect.h, i.rect.h]]) {

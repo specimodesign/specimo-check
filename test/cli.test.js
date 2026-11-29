@@ -34,7 +34,7 @@ before(async () => {
   refSrv = await listen((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/render/cart') return res.writeHead(200, { 'content-type': 'text/html' }).end(cartPage(u.searchParams.get('state'), u.searchParams.get('data')));
-    res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__a11y ? A11Y_DESIGN : DESIGN);
+    res.writeHead(200, { 'content-type': 'text/html' }).end(globalThis.__a11y ? A11Y_DESIGN : globalThis.__design ?? DESIGN);
   });
   appSrv = await listen((req, res) => {
     if (req.url.startsWith('/checkout')) return res.writeHead(200, { 'content-type': 'text/html' }).end(appHtml);
@@ -305,4 +305,25 @@ test('specimo lint tokens: hard-coded values with the matching or nearest token;
   assert.match(r.out, /hard-coded values? in 2 files/);
   r = await run(['lint', 'tokens'], { files: { 'src/ok.css': '.a { padding: var(--space-4); }\n' } });
   assert.equal(r.code, 0, r.out);
+});
+
+test('components and copy: look-alike markup instead of the design component; changed static copy when copy checks are on', async () => {
+  globalThis.__design = DESIGN.replace('data-specimo-id="pay"', 'data-specimo-id="pay" data-specimo-component="button"');
+  appHtml = DESIGN.replace('>Pay now<', '>Pay<');
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  let res = posted[0].results;
+  const comp = res.find((x) => x.category === 'components');
+  assert.ok(comp, JSON.stringify(res.map((x) => x.category)));
+  assert.match(comp.findings[0].message, /should be the "button" component; the app renders its own markup/);
+  assert.ok(!res.some((x) => x.category === 'copy'), 'copy is off by default');
+  r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { checks: { copy: { severity: 'warning' } } } } });
+  res = posted[0].results;
+  const copy = res.find((x) => x.category === 'copy');
+  assert.ok(copy, JSON.stringify(res.map((x) => x.category)));
+  assert.match(copy.findings[0].message, /text "Pay", design "Pay now"/);
+  // The real component (marker present) passes.
+  appHtml = globalThis.__design.replace('>Pay now<', '>Pay now<');
+  r = await run(['--base-url', appUrl, '--screen', 'checkout']);
+  globalThis.__design = undefined;
+  assert.ok(!posted[0].results.some((x) => x.category === 'components'));
 });

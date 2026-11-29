@@ -26,6 +26,10 @@ export const DEFAULT_CHECKS = {
   accessibility: { severity: 'warning' },
   /** DSGN-196: colours and sizes in the app that match no design token and appear nowhere in the design. */
   tokens: { severity: 'warning' },
+  /** DSGN-197: visible text vs the approved copy (static text; all text when an adapter feeds the design's data). */
+  copy: { severity: 'off' },
+  /** DSGN-198: design-system components the app replaced with its own markup. */
+  components: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
 const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
@@ -289,9 +293,13 @@ export async function runCheck(o) {
             }
             (testedStates[s.key] ??= new Set()).add(sc.state);
             // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
-            const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances });
+            const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: checks.parity.tolerances, copy: checks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: checks.components.severity !== 'off' });
             const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: checks.parity.pixelTolerance });
-            const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && f.category !== 'a11y');
+            const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
+            for (const cat of ['copy', 'components']) {
+              const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), checks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
+              if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: cat, severity: worstSeverity(cf), findings: cf.slice(0, 200) });
+            }
             if (checks.tokens.severity !== 'off') {
               const tf = applyWaivers(applyPolicy(tokenDrift(design.snap, impl.snap, bundle.tokens), checks.tokens.severity), bundle.waivers, s.key, s.version, scenario, 'tokens');
               if (tf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
