@@ -7,6 +7,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { runCheck } from '../src/run.js';
 import { lintPaths } from '../src/lint.js';
+import { gitChanges, prTextFromEnv } from '../src/affected.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const DEFAULT_API = 'https://api.specimo.design';
@@ -21,6 +22,8 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --viewport <name>    desktop | tablet | mobile (repeatable; default from .specimo.json or desktop)
   --theme <name>       light | dark (repeatable; default light)
   --version <v>        approved (default) | latest — compare with drafts under review
+  --affected           Only screens the changes can have touched (falls back to all, with the reason)
+  --base <ref>         What --affected compares with (default: the PR's base branch, else origin/main)
   --out <dir>          Report folder (default specimo-report)
   --no-upload          Don't send results to Specimo
   --json               Print the report as JSON
@@ -61,7 +64,7 @@ const { values: opt } = parseArgs({
   allowPositionals: true,
   options: {
     'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
-    version: { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
+    version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
     help: { type: 'boolean', short: 'h' }, 'show-version': { type: 'boolean', short: 'v' },
   },
 });
@@ -112,6 +115,11 @@ const report = await runCheck({
   upload: !opt['no-upload'] && canUpload,
   outDir: opt.out ?? check.out ?? 'specimo-report',
   readyTimeoutMs: check.readyTimeoutMs,
+  affected: opt.affected || check.affected?.enabled ? (() => {
+    const env = process.env;
+    const base = opt.base || check.affected?.base || (env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME ? `origin/${env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME}` : 'origin/main');
+    return { ...gitChanges(base, cfgFile ? path.dirname(cfgFile) : process.cwd()), prText: prTextFromEnv(env, (f) => fs.readFileSync(f, 'utf8')), config: check.affected ?? {} };
+  })() : undefined,
   runnerVersion: VERSION,
   userAgent: `specimo-check/${VERSION}`,
   log: opt.json ? () => undefined : (s) => process.stdout.write(`${s}\n`),

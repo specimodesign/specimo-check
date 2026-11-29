@@ -74,10 +74,11 @@ before(async () => {
 });
 after(() => [apiSrv, appSrv, refSrv].forEach((s) => s?.close()));
 
-function run(args, { config = {}, env = {}, files = {} } = {}) {
+function run(args, { config = {}, env = {}, files = {}, setup } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'specimo-check-'));
   for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), c); }
   fs.writeFileSync(path.join(dir, '.specimo.json'), JSON.stringify({ api: apiUrl, project: 'Shop', ...config }));
+  setup?.(dir);
   const summary = path.join(dir, 'summary.md');
   posted = [];
   uploads = [];
@@ -374,4 +375,39 @@ test('drift: a pinned screen with a newer approved version is reported, the pins
   globalThis.__latest = undefined;
   assert.ok(!posted[0].results.some((x) => x.category === 'drift'));
   assert.equal(posted[0].policy.pins, undefined);
+});
+
+test('--affected: picks the screen a route file serves, falls back to all with the reason, and explains it in the report', async () => {
+  const { execFileSync } = await import('node:child_process');
+  appHtml = DESIGN;
+  const repo = (change) => (dir) => {
+    const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'ignore', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    git('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'x');
+    git('add', '-A');
+    git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'feat');
+    fs.mkdirSync(path.join(dir, path.dirname(change)), { recursive: true });
+    fs.writeFileSync(path.join(dir, change), 'export default 1;');
+    git('add', '-A');
+    git('commit', '-qm', 'change');
+  };
+  let r = await run(['--base-url', appUrl, '--affected', '--base', 'main'], { setup: repo('src/app/checkout/page.tsx') });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /Affected screens: checkout \(src\/app\/checkout\/page\.tsx serves \/checkout\)/);
+  assert.deepEqual(posted[0].policy.selection.screens, { checkout: ['src/app/checkout/page.tsx serves /checkout'] });
+  assert.match(r.summary, /\*\*Affected screens\*\* \(changes since main\): checkout/);
+  // Shared code: everything, with the reason.
+  r = await run(['--base-url', appUrl, '--affected', '--base', 'main'], { setup: repo('src/components/Button.tsx') });
+  assert.match(r.out, /checking all, because src\/components\/Button\.tsx doesn't belong to a screen/);
+  assert.equal(posted[0].policy.selection.mode, 'full');
+  assert.ok(posted[0].results.some((x) => x.screen === 'checkout' && x.category === 'visual'));
+  // Docs only: nothing to check, still a pass.
+  r = await run(['--base-url', appUrl, '--affected', '--base', 'main'], { setup: repo('docs/notes.md') });
+  assert.equal(r.code, 0);
+  assert.ok(!posted[0].results.some((x) => x.category === 'visual'));
+  assert.match(JSON.stringify(posted[0].results), /No screen is affected by the changes since main/);
+  // Not a git repository: full run, the reason says how to fix it.
+  r = await run(['--base-url', appUrl, '--affected', '--base', 'main']);
+  assert.match(r.out, /checking all, because couldn't compare with main/);
 });

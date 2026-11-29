@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { collectInPage } from './collect.js';
 import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
+import { selectAffected } from './affected.js';
 import { renderMarkdown } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
 import { axeViolations, a11yFindings } from './a11y.js';
@@ -176,6 +177,7 @@ export async function runCheck(o) {
   const images = new Map(); // result index → { expected, actual, diff }
   const testedStates = {}; // screen → states actually exercised (DSGN-194)
   const screenOverrides = {}; // screen → .specimo.json check overrides (DSGN-200)
+  let selection = null;
   const viewports = (o.viewports?.length ? o.viewports : ['desktop']).filter((v) => VIEWPORTS[v]);
   const themes = o.themes?.length ? o.themes : ['light'];
   const readyTimeout = o.readyTimeoutMs ?? 10000;
@@ -208,6 +210,12 @@ export async function runCheck(o) {
   const routeOf = (s) => cfg[s.key]?.route ?? s.route;
   const explicit = !!o.screens?.length;
   let targets = bundle.screens.filter((s) => (explicit ? o.screens.includes(s.key) : true));
+  // DSGN-203: --affected narrows the run to screens the change can have touched, or explains the full run.
+  if (o.affected && !explicit) {
+    selection = selectAffected({ ...o.affected, screens: targets, cfg, affectedCfg: o.affected.config ?? {}, routeOf });
+    if (selection.mode === 'affected') targets = targets.filter((s) => selection.screens[s.key]);
+    log(selection.mode === 'full' ? `Affected screens: checking all, because ${selection.reason}` : `Affected screens: ${Object.keys(selection.screens).length ? Object.entries(selection.screens).map(([k, w]) => `${k} (${w[0]})`).join(', ') : 'none'}${selection.ignored ? ` · ${selection.ignored} changed file(s) can't affect the UI` : ''}`);
+  }
   for (const m of bundle.missing ?? []) {
     if (!o.screens?.length && m.reason === 'no_approved_version') continue; // drafts are simply not checked yet
     if (o.screens?.length && !o.screens.includes(m.key)) continue; // only report on screens that were asked for
@@ -228,7 +236,8 @@ export async function runCheck(o) {
     results.push({ screen: s.key, version: s.version, category: 'drift', severity: sev, findings: [{ id: `${s.key}|drift`, severity: sev, property: 'version', expected: `v${s.latestApproved}`, actual: `v${s.version}`, message: `Screen "${s.key}" is pinned to v${s.version}, but v${s.latestApproved} is approved. Update the code to v${s.latestApproved}, then set check.screens.${s.key}.version to ${s.latestApproved} in .specimo.json.` }] });
   }
   targets = targets.filter((s) => routeOf(s));
-  if (!targets.length && !results.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: 'No screens to check: give screens a route in Specimo, or list them with --screen' }] });
+  if (!targets.length && selection?.mode === 'affected') results.push({ screen: '*', category: 'coverage', severity: 'info', findings: [{ severity: 'info', message: `No screen is affected by the changes since ${selection.base}, so none was checked` }] });
+  else if (!targets.length && !results.length) results.push({ screen: '*', category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: 'No screens to check: give screens a route in Specimo, or list them with --screen' }] });
 
   // 3. Render and compare.
   const chromium = o.chromium ?? (await import('playwright-core')).chromium;
@@ -382,7 +391,7 @@ export async function runCheck(o) {
 
   async function finish() {
     const exitCode = exitCodeFor(results);
-    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && results.length && api.token) {
       try {
@@ -398,7 +407,7 @@ export async function runCheck(o) {
         log(`Couldn't upload the results to Specimo: ${e.message}`);
       }
     }
-    const report = { status: statusOf(results), exitCode, runId: uploaded?.id ?? null, runUrl: uploaded && o.appUrl ? `${o.appUrl.replace(/\/+$/, '')}/projects/${o.project}/screens` : null, ...run };
+    const report = { status: statusOf(results), exitCode, selection, runId: uploaded?.id ?? null, runUrl: uploaded && o.appUrl ? `${o.appUrl.replace(/\/+$/, '')}/projects/${o.project}/screens` : null, ...run };
     const screenUrl = uploaded && o.appUrl ? (key) => `${o.appUrl.replace(/\/+$/, '')}/projects/${o.project}/screens/${encodeURIComponent(key)}?mode=shipped` : null;
     const md = renderMarkdown({ ...report, screenUrl: screenUrl && ((k) => (k === '*' ? report.runUrl : screenUrl(k))) });
     if (o.outDir) {

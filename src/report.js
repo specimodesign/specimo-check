@@ -8,6 +8,14 @@ export function renderMarkdown(r) {
   const lines = [`## Specimo shipped parity: ${ICON[r.status] ?? r.status}`, ''];
   const scope = [r.repo && r.prNumber ? `${r.repo}#${r.prNumber}` : r.repo, r.commitSha ? `commit ${String(r.commitSha).slice(0, 7)}` : null].filter(Boolean).join(' · ');
   if (scope) lines.push(scope, '');
+  if (r.selection) {
+    const sel = r.selection;
+    if (sel.mode === 'full') lines.push(`**Affected screens:** all checked, because ${esc(sel.reason)}.`, '');
+    else {
+      const keys = Object.keys(sel.screens);
+      lines.push(`**Affected screens** (changes since ${esc(sel.base)}): ${keys.length ? keys.map((k) => `${esc(k)} (${esc(sel.screens[k].join('; '))})`).join(', ') : 'none'}.${sel.ignored ? ` ${sel.ignored} changed file${sel.ignored === 1 ? '' : 's'} can't affect the UI.` : ''}`, '');
+    }
+  }
   if (!r.results.length) lines.push('Nothing was checked.');
   const byScreen = new Map();
   for (const x of r.results) byScreen.set(x.screen, [...(byScreen.get(x.screen) ?? []), x]);
