@@ -125,6 +125,8 @@ const report = await runCheck({
   screens: opt.screen ?? (!opt.all && Object.keys(screenConfig).length && check.only ? Object.keys(screenConfig) : undefined),
   workers,
   shard,
+  componentConfig: check.components,
+  adapterConfig: check.adapters,
   bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,
   themes: opt.theme ?? check.themes,

@@ -524,3 +524,46 @@ test('--affected with the import graph: a shared component picks only the screen
   assert.match(posted[0].policy.selection.screens.checkout[0], /Button\.tsx is imported by src\/app\/checkout\/page\.tsx/);
   assert.ok(!posted[0].results.some((x) => x.screen === 'cart' && x.category === 'visual'));
 });
+
+test('DSGN-217: per-component overrides — ignore a property, raise or lower a check, screen and project minimum win', async () => {
+  const { applyComponentPolicy } = await import('../src/run.js');
+  const f = (component, property = 'padding', severity = 'warning') => ({ id: `${component}|${property}`, component, property, severity, message: 'x' });
+  const comps = { button: { checks: { parity: { severity: 'off' } } }, card: { ignore: ['padding*'] }, chip: { checks: { parity: { severity: 'warning' } } } };
+  let out = applyComponentPolicy([f('button'), f('card', 'padding-top'), f('card', 'color'), f(undefined), f('chip', 'presence', 'error')], 'parity', 'warning', { components: comps, base: {} });
+  assert.deepEqual(out.map((x) => `${x.component ?? '-'}:${x.property}:${x.severity}`), ['card:color:warning', '-:padding:warning', 'chip:presence:warning']);
+  // The screen's own override beats the component's; the project minimum beats both.
+  out = applyComponentPolicy([f('button')], 'parity', 'warning', { components: comps, base: {}, screen: { parity: { severity: 'warning' } } });
+  assert.equal(out.length, 1, 'screen override wins over the component');
+  out = applyComponentPolicy([f('button')], 'parity', 'warning', { components: comps, base: {}, minimum: { parity: 'warning' } });
+  assert.equal(out.length, 1, 'project minimum raises the component\'s off');
+
+  // In a real run: the button is the "button" component; its padding change is ignored by the component override.
+  globalThis.__design = DESIGN.replace('data-specimo-id="pay"', 'data-specimo-id="pay" data-specimo-component="button"');
+  appHtml = globalThis.__design.replace('padding:var(--space-4)', 'padding:10px');
+  const r = await run(['--base-url', appUrl, '--screen', 'checkout'], { config: { check: { components: { button: { ignore: ['padding*'] } } } } });
+  globalThis.__design = undefined;
+  assert.equal(r.code, 0, r.out + r.err);
+  const visual = posted[0].results.find((x) => x.category === 'visual');
+  assert.ok(!visual.findings.some((x) => /^padding/.test(x.property ?? '')), JSON.stringify(visual.findings.map((x) => x.property)));
+  assert.deepEqual(posted[0].policy.components, { button: { ignore: ['padding*'] } });
+});
+
+test('DSGN-221: an app API call no mock handled is listed (or blocked in strict mode); mocked calls are not', async () => {
+  globalThis.__cart = true;
+  const adapter = `import { defineScreen } from ${JSON.stringify(new URL('../src/index.js', import.meta.url).href)};
+export default defineScreen({ screen: 'cart', scenarios: {
+  default: async ({ goto, mock, fixture, ready }) => { await mock.json('**/api/cart', { items: fixture.items }); await goto(); await ready('li'); },
+  empty: async ({ goto }) => { await goto(); },
+} });`;
+  const files = { 'a.mjs': adapter };
+  let r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { screens: { cart: { adapter: './a.mjs' } } } }, files });
+  let un = posted[0].results.filter((x) => x.findings?.some((f) => f.property === 'request'));
+  assert.equal(un.length, 1, JSON.stringify(posted[0].results.map((x) => [x.category, x.scenario?.state])));
+  assert.equal(un[0].scenario.state, 'empty');
+  assert.match(un[0].findings[0].message, /GET \/api\/cart wasn't mocked by the "empty" scenario, so it reached the real app/);
+  r = await run(['--base-url', appUrl, '--screen', 'cart'], { config: { check: { adapters: { strict: true }, screens: { cart: { adapter: './a.mjs' } } } }, files });
+  globalThis.__cart = undefined;
+  un = posted[0].results.filter((x) => x.findings?.some((f) => f.property === 'request'));
+  assert.equal(un[0].findings[0].actual, 'blocked');
+  assert.match(un[0].findings[0].message, /and was blocked/);
+});

@@ -55,6 +55,26 @@ export function applyPolicy(findings, severity) {
   return findings.map((f) => (severity === 'warning' && f.severity === 'error' ? { ...f, severity: 'warning' } : f));
 }
 
+/**
+ * DSGN-217: per-component overrides (`check.components.<key>.checks`, `.ignore` property globs) for findings on elements
+ * the design marks as that component. Precedence: defaults ← component ← screen, raised to the project minimum; findings
+ * without a component override keep the screen's policy.
+ */
+export function applyComponentPolicy(findings, checkKey, screenSeverity, ctx) {
+  const comps = ctx.components ?? {};
+  if (!Object.keys(comps).length) return applyPolicy(findings, screenSeverity);
+  const globRe = (g) => new RegExp(`^${g.replace(/[.+^$()|[\]\\{}]/g, '\\$&').replace(/\*/g, '.*')}$`);
+  const out = [];
+  for (const f of findings) {
+    const c = f.component && comps[f.component];
+    if (!c) { out.push(...applyPolicy([f], screenSeverity)); continue; }
+    if ((c.ignore ?? []).some((g) => globRe(g).test(f.property ?? ''))) continue;
+    const sev = effectiveChecks(ctx.base ?? {}, ctx.minimum ?? {}, { ...(c.checks ?? {}), ...(ctx.screen ?? {}) })[checkKey]?.severity ?? screenSeverity;
+    out.push(...applyPolicy([f], sev));
+  }
+  return out;
+}
+
 const RANK = { off: 0, warning: 1, error: 2 };
 /**
  * DSGN-200: effective checks = defaults ← repo config ← per-screen overrides, then raised to the project's minimum
@@ -341,11 +361,28 @@ export async function runCheck(o) {
             if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
             return res;
           };
+          // DSGN-221: in adapter scenarios, the app's own API calls that no mock handled are listed (or blocked in strict
+          // mode), so a state never renders with real or missing data unnoticed. Registered first: the adapter's own
+          // routes, added later, take precedence, so only unhandled calls reach this one.
+          const unmocked = [];
+          if (sc.run) {
+            const strict = !!o.adapterConfig?.strict;
+            const origins = new Set([new URL(o.baseURL).origin, ...(o.adapterConfig?.apis ?? []).map((u) => { try { return new URL(u).origin; } catch { return null; } }).filter(Boolean)]);
+            await page.route('**/*', (route) => {
+              const req = route.request();
+              let u;
+              try { u = new URL(req.url()); } catch { return route.continue(); }
+              if (!['fetch', 'xhr'].includes(req.resourceType()) || !origins.has(u.origin)) return route.continue();
+              const what = `${req.method()} ${u.pathname}`;
+              if (!unmocked.includes(what) && unmocked.length < 50) unmocked.push(what);
+              return strict ? route.abort('blockedbyclient') : route.continue();
+            });
+          }
           try {
             if (sc.run) await sc.run({ page, goto, mock, fixture: fixtureFor(bundle.data, variant), ready: (sel) => page.locator(sel).first().waitFor({ timeout: readyTimeout }), baseURL: o.baseURL, route: routeOf(s), scenario });
             else await goto();
             if (page.url() === 'about:blank') throw new Error('the scenario never opened a page (call goto())');
-            return await capture(page, held);
+            return { ...(await capture(page, held)), unmocked };
           } finally {
             mock.release();
             await page.close().catch(() => undefined);
@@ -365,12 +402,17 @@ export async function runCheck(o) {
           return;
         }
         (testedStates[s.key] ??= new Set()).add(sc.state);
+        if (impl.unmocked?.length) {
+          const strict = !!o.adapterConfig?.strict;
+          const uf = applyPolicy(impl.unmocked.map((w) => ({ id: `${s.key}|unmocked:${sc.state}:${w}`, element: `scenario "${sc.state}"`, property: 'request', expected: 'mocked', actual: strict ? 'blocked' : 'real app', severity: 'warning', message: `${w} wasn't mocked by the "${sc.state}" scenario${strict ? ' and was blocked' : ', so it reached the real app'}: add mock.json/status/hold for it, or the state may render with real or missing data` })), cks.coverage.severity);
+          if (uf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: worstSeverity(uf), findings: uf });
+        }
         // Text content legitimately differs until fixtures are bound (Phase 2), so text is not compared here.
         const cmp = compareSnapshots({ design: design.snap, impl: impl.snap, bundleTokens: bundle.tokens, tolerances: cks.parity.tolerances, copy: cks.copy.severity === 'off' ? false : sc.run ? 'all' : 'static', components: cks.components.severity !== 'off' });
         const px = await pixelCompare(ctx, design.png, impl.png, { tolerance: cks.parity.pixelTolerance });
         const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
         for (const cat of ['copy', 'components']) {
-          const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), cks[cat].severity), bundle.waivers, s.key, s.version, scenario, cat);
+          const cf = applyWaivers(applyComponentPolicy(cmp.findings.filter((f) => f.category === cat).map(({ category: _c, ...f }) => f), cat, cks[cat].severity, { components: o.componentConfig, base: o.checks ?? {}, minimum: bundle.policy?.minimum ?? {}, screen: cfg[s.key]?.checks }), bundle.waivers, s.key, s.version, scenario, cat);
           if (cf.length) out.push({ screen: s.key, version: s.version, scenario, category: cat, severity: worstSeverity(cf), findings: cf.slice(0, 200) });
         }
         if (cks.tokens.severity !== 'off') {
@@ -382,7 +424,8 @@ export async function runCheck(o) {
           if (af.length) out.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
         }
         if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
-        const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
+        const compCtx = { components: o.componentConfig, base: o.checks ?? {}, minimum: bundle.policy?.minimum ?? {}, screen: cfg[s.key]?.checks };
+        const vf = applyWaivers(applyComponentPolicy(visualFindings, 'parity', cks.parity.severity, compCtx), bundle.waivers, s.key, s.version, scenario, 'visual');
         if (cks.parity.severity !== 'off') {
           out.push({ screen: s.key, version: s.version, scenario, category: 'visual', severity: worstSeverity(vf), mismatchRatio: px.mismatchRatio, threshold: cks.parity.maxDiffRatio, findings: vf.slice(0, 200) });
           out.at(-1).images = { expected: design.png, actual: impl.png, diff: px.diff };
@@ -437,7 +480,7 @@ export async function runCheck(o) {
     const exitCode = exitCodeFor(results);
     // DSGN-223: the fix prompt travels with each result, so the API stores and the CI log prints the same text.
     for (const r of results) if (!r.fixPrompt && r.severity !== 'info' && r.category !== 'infra') { const fp = fixPromptFor(r.screen, r.version, r); if (fp) r.fixPrompt = fp; }
-    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
+    const run = { source: 'ci', ...gitContext(o.env), policy: { ...checks, ...(selection ? { selection } : {}), ...(Object.keys(o.componentConfig ?? {}).length ? { components: o.componentConfig } : {}), ...(pinned.size ? { pins: Object.fromEntries(pinned) } : {}), ...(Object.keys(screenOverrides ?? {}).length ? { screens: screenOverrides } : {}), ...(Object.keys(bundle?.policy?.minimum ?? {}).length ? { projectMinimum: bundle.policy.minimum } : {}) }, runner: { name: '@specimo/check', version: o.runnerVersion ?? '0.0.0' }, ...(o.shard ? { shard: o.shard } : {}), startedAt, finishedAt: new Date(), results };
     let uploaded = null;
     if (o.upload !== false && (results.length || o.shard) && api.token) {
       try {
