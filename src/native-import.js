@@ -8,7 +8,7 @@
  * sampled from the image (background: the most common colour; text: the most common colour that differs from it),
  * text sizes are estimated from frame heights, and images are cropped from the screenshot.
  */
-import { readNativeSnapshots } from './native.js';
+import { readNativeSnapshots, splitComponent } from './native.js';
 
 const LEAF = new Set(['text', 'heading', 'link', 'textbox', 'checkbox', 'switch', 'radio', 'image', 'slider']);
 const SIZED = new Set(['button', 'textbox', 'image', 'checkbox', 'switch', 'radio', 'slider']);
@@ -42,7 +42,7 @@ const overlap = (a, b) => Math.max(0, Math.min(right(a), right(b)) - Math.max(a[
 /** Visible, de-duplicated elements: one control reported twice keeps the first; text mostly covered by bigger text is a leftover. */
 function prepare(elements) {
   const out = [];
-  for (const e of elements) {
+  for (const e of elements.map(splitComponent)) {
     const f = e.frame;
     if (!f || f[2] <= 0 || f[3] <= 0) continue;
     const dup = out.find((o) => o.role === e.role && Math.abs(o.frame[0] - f[0]) < 3 && Math.abs(o.frame[1] - f[1]) < 3 && Math.abs(o.frame[2] - f[2]) < 4 && Math.abs(o.frame[3] - f[3]) < 4);
@@ -170,9 +170,14 @@ export function samplePalettesInPage({ png, rects, crops, maxCropBytes }) {
         const d = g.getImageData(X, Y, W, H).data;
         const counts = new Map();
         for (let p = 0; p < d.length; p += 4) { const k = `${d[p] >> 3},${d[p + 1] >> 3},${d[p + 2] >> 3}`; counts.set(k, (counts.get(k) ?? 0) + 1); }
-        const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k.split(',').map((v) => (Number(v) << 3) + 4));
+        const total = d.length / 4;
+        const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+        const sorted = entries.map(([k]) => k.split(',').map((v) => (Number(v) << 3) + 4));
         const bg = sorted[0];
-        const fg = sorted.find((col) => Math.hypot(col[0] - bg[0], col[1] - bg[1], col[2] - bg[2]) > 90);
+        // Text colour: the strongest common colour (glyph cores), not the most common one (anti-aliased edges).
+        const dist = (col) => Math.hypot(col[0] - bg[0], col[1] - bg[1], col[2] - bg[2]);
+        const common = entries.filter(([, n]) => n >= Math.max(3, total * 0.015)).map(([k]) => k.split(',').map((v) => (Number(v) << 3) + 4)).filter((col) => dist(col) > 90);
+        const fg = common.sort((a, b) => dist(b) - dist(a))[0] ?? sorted.find((col) => dist(col) > 90);
         const res = { bg: `rgb(${bg.join(', ')})`, ...(fg ? { fg: `rgb(${fg.join(', ')})` } : {}) };
         const at = (px, py) => { const q = ((py - Y) * W + (px - X)) * 4; return [d[q], d[q + 1], d[q + 2]]; };
         const near = (a, b, t = 40) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < t;
@@ -206,7 +211,7 @@ export async function importNative(o) {
   const log = o.log ?? (() => {});
   const { snapshots, errors } = readNativeSnapshots(o.dir, o.platform);
   for (const e of errors) log(`  ✗ ${e}`);
-  const wanted = snapshots.filter((s) => (s.state ?? 'default') === 'default' && (s.theme ?? 'light') === 'light' && (!o.screens?.length || o.screens.includes(s.screen)));
+  const wanted = snapshots.filter((s) => (s.state ?? 'default') === 'default' && (s.theme ?? 'light') === 'light' && !s.locale && (!o.screens?.length || o.screens.includes(s.screen)));
   if (!wanted.length) return { applied: false, error: `no default-state snapshots in ${o.dir}`, plan: null };
   const h = { authorization: `Bearer ${o.token}`, 'content-type': 'application/json', 'user-agent': o.userAgent ?? 'specimo-check' };
   const who = await fetch(`${o.api}/api/v1/whoami`, { headers: h });

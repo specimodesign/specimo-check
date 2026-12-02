@@ -58,3 +58,36 @@ test('layout: containment, rows, real gaps, sized controls, button labels, centr
   const create = kids.at(-1);
   assert.equal(create.style['align-self'], 'center');
 });
+
+test('DSGN-284: id@component is split back; native compare reports hand-built components', async () => {
+  const { splitComponent, toEngineSnapshot } = await import('../src/native.js');
+  const { compareSnapshots } = await import('../src/compare.js');
+  assert.deepEqual(splitComponent({ id: 'pay@button', role: 'button' }), { id: 'pay', role: 'button', component: 'button' });
+  assert.deepEqual(splitComponent({ id: 'plain', role: 'text' }), { id: 'plain', role: 'text' });
+  const design = { viewport: { w: 400, h: 300 }, tokens: {}, elements: [
+    { id: 'pay', tag: 'button', role: 'button', name: 'Pay', text: 'Pay', component: 'button', specimoComponent: 'button', path: 'a', visible: true, rect: { x: 16, y: 16, w: 200, h: 44 }, styles: {} },
+    { id: 'more', tag: 'button', role: 'button', name: 'More', text: 'More', component: 'button', specimoComponent: 'button', path: 'b', visible: true, rect: { x: 16, y: 80, w: 200, h: 44 }, styles: {} },
+  ] };
+  const impl = toEngineSnapshot({ width: 400, height: 300, elements: [
+    { id: 'pay@button', role: 'button', label: 'Pay', frame: [16, 16, 200, 44] },
+    { id: 'more', role: 'button', label: 'More', frame: [16, 80, 200, 44] },
+  ] });
+  const cmp = compareSnapshots({ design, impl, bundleTokens: [], onlyKnownStyles: true, native: true, copy: false, components: true });
+  const comps = cmp.findings.filter((f) => f.category === 'components');
+  assert.deepEqual(comps.map((f) => f.id.split('|')[0]), ['more']);
+});
+
+test('DSGN-285: localized snapshots are compared, never imported', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { importNative } = await import('../src/native-import.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'specimo-locale-'));
+  const snap = (locale) => JSON.stringify({ format: 1, platform: 'ios', screen: 'cart', state: 'default', theme: 'light', ...(locale ? { locale } : {}), width: 393, height: 852, elements: [] });
+  fs.writeFileSync(path.join(dir, 'cart.default.light.fr.ios.specimo.json'), snap('fr'));
+  const { readNativeSnapshots } = await import('../src/native.js');
+  assert.equal(readNativeSnapshots(dir, 'ios').snapshots.length, 1);
+  const r = await importNative({ dir, platform: 'ios', api: 'http://127.0.0.1:9', token: 'x', projectId: 'p' });
+  assert.equal(r.applied, false);
+  assert.match(r.error, /no default-state snapshots/);
+});

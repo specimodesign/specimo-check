@@ -12,6 +12,8 @@ import { compareSnapshots, worstSeverity, tokenDrift } from './compare.js';
 import { pixelCompare, fullPageShot } from './pixel.js';
 import { selectAffected } from './affected.js';
 import { buildImportGraph } from './graph.js';
+import { nativeA11yFindings } from './native-a11y.js';
+import { estimateFontSize, prepareNativeElements, samplePalettesInPage } from './native-import.js';
 import { readNativeSnapshots, toEngineSnapshot, dominantColorsInPage } from './native.js';
 import { deltaE } from './compare.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
@@ -271,10 +273,10 @@ export async function runCheck(o) {
           continue;
         }
         const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
-        const scenario = { state: snap.state ?? 'default', theme: snap.theme ?? 'light', viewport: `${snap.platform}-${snap.width}`, width: snap.width, height: snap.height };
+        const scenario = { state: snap.state ?? 'default', theme: snap.theme ?? 'light', viewport: `${snap.platform}-${snap.width}`, ...(snap.locale ? { locale: snap.locale } : {}), width: snap.width, height: snap.height };
         // Android sizes are fractional dp (e.g. 411.43 wide); browser viewports are whole pixels.
         const vw = Math.round(snap.width), vh = Math.round(snap.height);
-        const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: scenario.theme === 'dark' ? 'dark' : 'light' });
+        const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1, locale: scenario.locale ?? 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: scenario.theme === 'dark' ? 'dark' : 'light' });
         try {
           let design;
           try {
@@ -290,7 +292,7 @@ export async function runCheck(o) {
             continue;
           }
           (testedStates[s.key] ??= new Set()).add(scenario.state);
-          const cmp = compareSnapshots({ design: design.snap, impl: toEngineSnapshot(snap), bundleTokens: bundle.tokens, tolerances: { sizePx: 4, sizeRatio: 0.06, ...(cks.parity.tolerances ?? {}) }, onlyKnownStyles: true, native: true, copy: cks.copy.severity === 'off' ? false : 'static', components: false });
+          const cmp = compareSnapshots({ design: design.snap, impl: toEngineSnapshot(snap), bundleTokens: bundle.tokens, tolerances: { sizePx: 4, sizeRatio: 0.06, ...(cks.parity.tolerances ?? {}) }, onlyKnownStyles: true, native: true, copy: cks.copy.severity === 'off' ? false : 'static', components: cks.components.severity !== 'off' });
           const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
           let px = null;
           // Native snapshots carry no CSS: compare each control's dominant background colour in the two images instead.
@@ -316,13 +318,30 @@ export async function runCheck(o) {
             const nMax = cks.parity.nativeMaxDiffRatio;
             if (nMax !== undefined && px.mismatchRatio > nMax) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${nMax * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${nMax * 100}%)` });
           }
+          // DSGN-284: design-system components the app rebuilt by hand (component roots carry id@component).
+          if (cks.components.severity !== 'off') {
+            const kf = applyWaivers(applyComponentPolicy(cmp.findings.filter((f) => f.category === 'components').map(({ category: _c, ...f }) => ({ ...f, message: f.message.replace(/\(use the mapped component, which carries data-specimo-component="([^"]+)"\)/, '(use the exported or mapped component: its identifier ends with @$1)') })), 'components', cks.components.severity, { components: o.componentConfig, base: o.checks ?? {}, minimum: bundle.policy?.minimum ?? {}, screen: cfg[s.key]?.checks }), bundle.waivers, s.key, s.version, scenario, 'components');
+            if (kf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'components', severity: worstSeverity(kf), findings: kf.slice(0, 200) });
+          }
           if (cks.copy.severity !== 'off') {
             const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'copy').map(({ category: _c, ...f }) => f), cks.copy.severity), bundle.waivers, s.key, s.version, scenario, 'copy');
             if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'copy', severity: worstSeverity(cf), findings: cf });
           }
           if (cks.accessibility.severity !== 'off') {
-            const af = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f), cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
-            if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af });
+            // DSGN-282: labels, touch targets, contrast (sampled from the screenshot) and reading order on the app itself.
+            let palettes = [];
+            if (snap.png) {
+              const ap = await ctx.newPage();
+              try {
+                const rects = snap.elements.map((e) => e.frame ?? [0, 0, 0, 0]);
+                palettes = await ap.evaluate(samplePalettesInPage, { png: snap.png.toString('base64'), rects, crops: rects.map(() => false), maxCropBytes: 0 });
+              } catch { palettes = []; } finally { await ap.close().catch(() => undefined); }
+            }
+            const kept = new Set(prepareNativeElements(snap.elements).map((e) => snap.elements.find((x) => x.frame === e.frame && x.role === e.role)));
+            const own = nativeA11yFindings(snap, palettes, (e) => (e.frame ? estimateFontSize(e.frame[3], e.frame[2], (e.text || e.label || '').length) : null), kept);
+            const merged = [...cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f), ...own];
+            const af = applyWaivers(applyPolicy(merged, cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+            if (af.length) results.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
           }
           if (cks.parity.severity !== 'off') {
             const vf = applyWaivers(applyPolicy(visualFindings, cks.parity.severity), bundle.waivers, s.key, s.version, scenario, 'visual');
@@ -334,7 +353,7 @@ export async function runCheck(o) {
         } finally {
           await ctx.close().catch(() => undefined);
         }
-        log(`  ${s.key} · ${scenario.state} · ${scenario.viewport} · ${scenario.theme}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.viewport === scenario.viewport && r.scenario?.state === scenario.state && r.scenario?.theme === scenario.theme))}`);
+        log(`  ${s.key} · ${scenario.state} · ${scenario.viewport} · ${scenario.theme}${scenario.locale ? ` · ${scenario.locale}` : ''}: ${describe(results.filter((r) => r.screen === s.key && r.scenario?.viewport === scenario.viewport && r.scenario?.state === scenario.state && r.scenario?.theme === scenario.theme && r.scenario?.locale === scenario.locale))}`);
       }
     } finally {
       await browser.close().catch(() => undefined);
@@ -618,7 +637,7 @@ export async function runCheck(o) {
       fs.mkdirSync(o.outDir, { recursive: true });
       fs.writeFileSync(path.join(o.outDir, 'report.json'), JSON.stringify(report, null, 2));
       fs.writeFileSync(path.join(o.outDir, 'report.md'), md);
-      for (const [i, imgs] of images) for (const [kind, buf] of Object.entries(imgs)) fs.writeFileSync(path.join(o.outDir, `${results[i].screen}-${results[i].scenario.viewport}-${results[i].scenario.theme}-${kind}.png`), buf);
+      for (const [i, imgs] of images) for (const [kind, buf] of Object.entries(imgs)) fs.writeFileSync(path.join(o.outDir, `${results[i].screen}-${results[i].scenario.viewport}-${results[i].scenario.theme}${results[i].scenario.locale ? `-${results[i].scenario.locale}` : ''}-${kind}.png`), buf);
     }
     const summaryFile = (o.env ?? process.env).GITHUB_STEP_SUMMARY;
     if (summaryFile) fs.appendFileSync(summaryFile, `${md}\n`);

@@ -95,7 +95,7 @@ if (process.argv[2] === 'import') {
 // `specimo-check lint [tokens] [paths…]` (DSGN-196): hard-coded values that should be design tokens. No browser needed.
 if (process.argv[2] === 'lint') {
   const { values: lo, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { json: { type: 'boolean' }, warn: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
-  if (lo.help) { process.stdout.write('Usage: specimo lint tokens [paths…] [--json] [--warn]\n  Finds hard-coded colours and pixel values that should be design tokens (default path: src).\n  Exit codes: 0 clean (or --warn) · 1 findings · 2 setup problem. Ignore a line with specimo-ignore.\n'); process.exit(0); }
+  if (lo.help) { process.stdout.write('Usage: specimo lint tokens [paths…] [--json] [--warn]\n  Finds hard-coded colours and sizes that should be design tokens (default path: src): CSS/JS/TS, React Native styles, Swift, Kotlin/Compose and Android layout XML.\n  Exit codes: 0 clean (or --warn) · 1 findings · 2 setup problem. Ignore a line with specimo-ignore.\n'); process.exit(0); }
   const paths = positionals.filter((p) => p !== 'tokens');
   const cfgF = (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { const f = path.join(d, '.specimo.json'); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } })();
   const c = cfgF ? JSON.parse(fs.readFileSync(cfgF, 'utf8')) : {};

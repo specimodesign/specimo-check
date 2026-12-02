@@ -45,7 +45,7 @@ export function toEngineSnapshot(s) {
   return {
     viewport: { w: s.width, h: s.height },
     tokens: {},
-    elements: dedupe(s.elements).map((e, i) => {
+    elements: dedupe(s.elements).map(splitComponent).map((e, i) => {
       // A native switch is the design's checkbox; text has no role.
       const role = e.role === 'switch' ? 'checkbox' : e.role && e.role !== 'text' ? e.role : null;
       const [x, y, w, h] = e.frame ?? [0, 0, 0, 0];
@@ -64,6 +64,12 @@ export function toEngineSnapshot(s) {
       };
     }),
   };
+}
+
+/** DSGN-284: Specimo's native exports mark component roots as `id@component`; split it back into id and component. */
+export function splitComponent(e) {
+  const m = typeof e.id === 'string' ? e.id.match(/^(.*)@([a-z0-9][a-z0-9-]*)$/) : null;
+  return m ? { ...e, id: m[1] || null, component: e.component ?? m[2] } : e;
 }
 
 /** Platforms sometimes report one control twice (a Toggle and its switch): keep the first of same-role, same-frame pairs. */
