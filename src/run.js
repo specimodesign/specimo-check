@@ -272,7 +272,9 @@ export async function runCheck(o) {
         }
         const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
         const scenario = { state: snap.state ?? 'default', theme: snap.theme ?? 'light', viewport: `${snap.platform}-${snap.width}`, width: snap.width, height: snap.height };
-        const ctx = await browser.newContext({ viewport: { width: snap.width, height: snap.height }, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: scenario.theme === 'dark' ? 'dark' : 'light' });
+        // Android sizes are fractional dp (e.g. 411.43 wide); browser viewports are whole pixels.
+        const vw = Math.round(snap.width), vh = Math.round(snap.height);
+        const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: scenario.theme === 'dark' ? 'dark' : 'light' });
         try {
           let design;
           try {
@@ -281,7 +283,7 @@ export async function runCheck(o) {
             if (res && res.status() >= 400) throw new Error(`The approved design answered HTTP ${res.status()}`);
             await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
             await settle(page, readyTimeout);
-            design = { snap: await page.evaluate(collectInPage, { tokenVars }), png: await fullPageShot(page, snap.width) };
+            design = { snap: await page.evaluate(collectInPage, { tokenVars }), png: await fullPageShot(page, vw) };
             await page.close();
           } catch (e) {
             infra(s.key, `Couldn't render the approved design: ${e.message.split('\n')[0]}`, { scenario });
