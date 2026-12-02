@@ -40,6 +40,46 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
 Exit codes: 0 no blocking findings · 1 blocking findings · 2 the check could not run (never a pass)
 `;
 
+// `specimo-check import screens` (DSGN-250, E13): capture routes of a running web app and import them as screens.
+if (process.argv[2] === 'import') {
+  const { values: io, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { 'base-url': { type: 'string' }, route: { type: 'string', multiple: true }, component: { type: 'string', multiple: true }, viewport: { type: 'string' }, 'storage-state': { type: 'string' }, 'dry-run': { type: 'boolean' }, source: { type: 'string' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const usage = 'Usage: specimo import screens --base-url http://localhost:3000 --route / --route /events[=key] [--viewport desktop|mobile|1280x800] [--storage-state auth.json] [--dry-run]\n  Captures each route in a headless browser and imports it as a Specimo screen (draft), with values mapped to your tokens.\n  Import tokens and components first (specimo import tokens …): a screen that uses something missing is refused, with the list.\n';
+  if (io.help || !['screens', 'components'].includes(positionals[0])) { process.stdout.write(usage + 'Or: specimo import components --base-url <url> --route /styleguide --component button=.btn --component card=.card\n  Each matching element becomes a variant (named by data-specimo-variant or a modifier class like btn--primary); elements marked data-specimo-component are found automatically.\n'); process.exit(io.help ? 0 : 2); }
+  const kind = positionals[0];
+  const fail = (m) => { fs.writeSync(2, `specimo import: ${m}\n`); process.exit(2); };
+  const cfgF = (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { const f = path.join(d, '.specimo.json'); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } })();
+  const c = cfgF ? JSON.parse(fs.readFileSync(cfgF, 'utf8')) : {};
+  const api = (io.api || process.env.SPECIMO_API || c.api || DEFAULT_API).replace(/\/+$/, '');
+  const tok = io.token || process.env.SPECIMO_TOKEN || (() => { try { return JSON.parse(fs.readFileSync(CRED_FILE, 'utf8'))?.[api]?.token; } catch { return null; } })();
+  if (!tok) fail('no token. Set SPECIMO_TOKEN or run `specimo login`.');
+  const baseURL = io['base-url'] || c.check?.baseURL;
+  if (!baseURL) fail('where does your app run? Pass --base-url http://localhost:3000.');
+  const routes = (io.route ?? []).map((r) => { const [route, key] = r.split('='); return { route, ...(key ? { key } : {}) }; });
+  if (!routes.length) fail('pass at least one --route (e.g. --route / --route /events).');
+  const vp = io.viewport === 'mobile' ? { width: 390, height: 844 } : /^\d+x\d+$/.test(io.viewport ?? '') ? { width: +io.viewport.split('x')[0], height: +io.viewport.split('x')[1] } : { width: 1280, height: 800 };
+  const { importScreens, importComponents } = await import('../src/capture.js');
+  const componentSelectors = Object.fromEntries((io.component ?? []).map((c) => { const i = c.indexOf('='); return i > 0 ? [c.slice(0, i), c.slice(i + 1)] : [c, `.${c}`]; }));
+  let r;
+  try { r = kind === 'components' ? await importComponents({ baseURL, routes: routes.map((x) => x.route), components: componentSelectors, viewport: vp, storageState: io['storage-state'], api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }) : await importScreens({ baseURL, routes, viewport: vp, storageState: io['storage-state'], api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
+  catch (e) { fail(e.message.split('\n')[0]); }
+  if (io.json) { process.stdout.write(JSON.stringify(r, null, 2) + '\n', () => process.exit(r.applied || (io['dry-run'] && r.plan) ? 0 : 1)); await new Promise(() => {}); }
+  const p = r.plan;
+  const lines = [];
+  if (r.error) lines.push(`✗ ${r.error}`);
+  if (p) {
+    lines.push(`${r.applied ? 'Imported' : 'Plan (dry run, nothing written)'} · web`);
+    const n = (k) => p.screens[k].length;
+    if (kind === 'components') lines.push(`  components: ${['create', 'update', 'unchanged'].filter((k) => p.components[k].length).map((k) => `${p.components[k].length} ${k}`).join(', ') || 'none'}`);
+    else lines.push(`  screens: ${[n('create') && `${n('create')} create`, n('version') && `${n('version')} new version`, n('unchanged') && `${n('unchanged')} unchanged`].filter(Boolean).join(', ') || 'none'}`);
+    for (const b of p.blocked) lines.push(`  ✗ ${b.screen}: ${b.nextSteps.join(' ')}`);
+  }
+  if (r.report) lines.push(`  values: ${r.report.exact} matched a token, ${r.report.near.length} close to one, ${r.report.unmatched.length} without a token${r.report.unmatched.length ? ` (e.g. ${r.report.unmatched.slice(0, 3).map((u) => `${u.property} ${u.value}`).join(', ')})` : ''}`);
+  if (r.problems?.length) lines.push(`  ${r.problems.length} route(s) couldn't be captured`);
+  if (r.applied) lines.push(kind === 'components' ? '  Components wait in Specimo → Design system → Import review. Then import screens: they reference these components.' : '  Screens are drafts: review them in Specimo. Values without a token stay as they are; add tokens and re-import to map them.');
+  process.stdout.write(lines.join('\n') + '\n', () => process.exit(r.applied || (io['dry-run'] && p && !p.blocked.length) ? 0 : 1));
+  await new Promise(() => {});
+}
+
 // `specimo-check lint [tokens] [paths…]` (DSGN-196): hard-coded values that should be design tokens. No browser needed.
 if (process.argv[2] === 'lint') {
   const { values: lo, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { json: { type: 'boolean' }, warn: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
