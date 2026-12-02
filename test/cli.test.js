@@ -180,6 +180,9 @@ test('policy, exit codes, git context and markdown helpers', () => {
   const f = [{ severity: 'error' }, { severity: 'info' }];
   assert.deepEqual(applyPolicy(f, 'warning').map((x) => x.severity), ['warning', 'info']);
   assert.deepEqual(applyPolicy(f, 'off'), []);
+  // DSGN-288: copy/components findings are all warnings; `error` makes them block, other categories keep their own.
+  assert.deepEqual(applyPolicy([{ severity: 'warning' }, { severity: 'info' }], 'error', true).map((x) => x.severity), ['error', 'info']);
+  assert.deepEqual(applyPolicy([{ severity: 'warning' }], 'error').map((x) => x.severity), ['warning']);
   assert.equal(exitCodeFor([{ category: 'visual', severity: 'error' }, { category: 'infra', severity: 'error' }]), 2);
   assert.equal(exitCodeFor([{ category: 'visual', severity: 'warning' }]), 0);
   assert.equal(gitContext({ CI_PROJECT_PATH: 'g/p', CI_MERGE_REQUEST_IID: '4', CI_COMMIT_SHA: 'ff00ff0' }).prNumber, 4);

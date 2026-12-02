@@ -76,3 +76,14 @@ test('font sizes match type tokens only; spacing never matches type tokens', () 
   const f = lintKotlin('Text("x", fontSize = 16.sp)\nModifier.padding(16.dp)', 'A.kt', tv);
   assert.deepEqual(f.map((x) => [x.value, x.token]), [['16.sp', 'font.size.body'], ['16.dp', 'space.4']]);
 });
+
+test('DSGN-286: radius positions match radius tokens, other lengths never do; shadows are skipped', async () => {
+  const { lintKotlin, lintSwift, lintReactNative } = await import('../src/lint.js');
+  const tv = { colors: [], lengths: [{ name: 'space.2', px: 8, type: 'spacing' }, { name: 'radius.sm', px: 8, type: 'radius' }, { name: 'space.8', px: 32, type: 'spacing' }] };
+  const kt = lintKotlin('Modifier.dropShadow(shape, Shadow(radius = 32.dp, offset = DpOffset(0.dp, 12.dp))).background(c.surface, RoundedCornerShape(8.dp)).padding(8.dp)', 'a.kt', tv);
+  assert.deepEqual(kt.filter((f) => f.exact).map((f) => `${f.value} ${f.token}`), ['8.dp radius.sm', '8.dp space.2']);
+  const sw = lintSwift('    .background(c, in: RoundedRectangle(cornerRadius: 8))\n    .padding(8)', 'a.swift', tv);
+  assert.deepEqual(sw.filter((f) => f.exact).map((f) => f.token), ['radius.sm', 'space.2']);
+  const rn = lintReactNative("import { View } from 'react-native';\nconst s = { borderRadius: 8, padding: 8 };", 'a.tsx', tv);
+  assert.deepEqual(rn.filter((f) => f.exact).map((f) => f.token), ['radius.sm', 'space.2']);
+});

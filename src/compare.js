@@ -120,6 +120,32 @@ export function matchElements(design, impl, opts = {}) {
     }
     rest = next;
   }
+  // DSGN-288: native, no id and a different text (a changed label, a wrong translation): the same kind of text element
+  // at about the same place on screen is the same element, so the change is reported as copy, not as missing.
+  if (opts.native) {
+    const textual = (e) => !!(e.text || e.name) && !['textbox', 'checkbox', 'switch', 'combobox', 'slider', 'radio', 'searchbox', 'image'].includes(e.role ?? '');
+    const kind = (e) => (['heading', 'button', 'link'].includes(e.role ?? '') ? e.role : 'text');
+    const centre = (e) => [e.rect.x + e.rect.w / 2, e.rect.y + e.rect.h / 2];
+    const next = [];
+    for (const d of rest) {
+      if (!textual(d) || !d.rect) { next.push(d); continue; }
+      const [dx, dy] = centre(d);
+      let best = null;
+      for (const i of impl) {
+        if (used.has(i) || !textual(i) || !i.rect || kind(i) !== kind(d)) continue;
+        const [ix, iy] = centre(i);
+        // Same row (vertical centres within the taller line) and horizontally overlapping.
+        const sameRow = Math.abs(iy - dy) <= Math.max(d.rect.h, i.rect.h, 12) * 1.25;
+        const overlapX = Math.min(d.rect.x + d.rect.w, i.rect.x + i.rect.w) - Math.max(d.rect.x, i.rect.x) > 0;
+        if (!sameRow || !overlapX) continue;
+        const dist = Math.hypot(ix - dx, iy - dy);
+        if (!best || dist < best.dist) best = { i, dist };
+      }
+      if (best) take(d, best.i, 'position');
+      else next.push(d);
+    }
+    rest = next;
+  }
   for (const d of rest) {
     const sameComp = d.component ? impl.filter((i) => !used.has(i) && i.component === d.component && i.tag === d.tag) : [];
     if (sameComp.length) take(d, sameComp[0], 'component');

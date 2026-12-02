@@ -54,10 +54,15 @@ export function applyWaivers(findings, waivers, screen, version, scenario, categ
 }
 
 /** Apply a check's policy severity to a finding: off drops it, warning caps errors at warning, error keeps them. */
-export function applyPolicy(findings, severity) {
+/**
+ * `raise`: categories whose findings are all alike (copy, components) take the configured severity, so `error` blocks;
+ * elsewhere `error` keeps each finding's own severity and `warning` caps it.
+ */
+export function applyPolicy(findings, severity, raise = false) {
   if (severity === 'off') return [];
-  return findings.map((f) => (severity === 'warning' && f.severity === 'error' ? { ...f, severity: 'warning' } : f));
+  return findings.map((f) => (severity === 'warning' && f.severity === 'error' ? { ...f, severity: 'warning' } : raise && severity === 'error' && f.severity === 'warning' ? { ...f, severity: 'error' } : f));
 }
+const UNIFORM = new Set(['copy', 'components']);
 
 /**
  * DSGN-217: per-component overrides (`check.components.<key>.checks`, `.ignore` property globs) for findings on elements
@@ -66,15 +71,16 @@ export function applyPolicy(findings, severity) {
  */
 export function applyComponentPolicy(findings, checkKey, screenSeverity, ctx) {
   const comps = ctx.components ?? {};
-  if (!Object.keys(comps).length) return applyPolicy(findings, screenSeverity);
+  const raise = UNIFORM.has(checkKey);
+  if (!Object.keys(comps).length) return applyPolicy(findings, screenSeverity, raise);
   const globRe = (g) => new RegExp(`^${g.replace(/[.+^$()|[\]\\{}]/g, '\\$&').replace(/\*/g, '.*')}$`);
   const out = [];
   for (const f of findings) {
     const c = f.component && comps[f.component];
-    if (!c) { out.push(...applyPolicy([f], screenSeverity)); continue; }
+    if (!c) { out.push(...applyPolicy([f], screenSeverity, raise)); continue; }
     if ((c.ignore ?? []).some((g) => globRe(g).test(f.property ?? ''))) continue;
     const sev = effectiveChecks(ctx.base ?? {}, ctx.minimum ?? {}, { ...(c.checks ?? {}), ...(ctx.screen ?? {}) })[checkKey]?.severity ?? screenSeverity;
-    out.push(...applyPolicy([f], sev));
+    out.push(...applyPolicy([f], sev, raise));
   }
   return out;
 }
@@ -324,7 +330,7 @@ export async function runCheck(o) {
             if (kf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'components', severity: worstSeverity(kf), findings: kf.slice(0, 200) });
           }
           if (cks.copy.severity !== 'off') {
-            const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'copy').map(({ category: _c, ...f }) => f), cks.copy.severity), bundle.waivers, s.key, s.version, scenario, 'copy');
+            const cf = applyWaivers(applyPolicy(cmp.findings.filter((f) => f.category === 'copy').map(({ category: _c, ...f }) => f), cks.copy.severity, true), bundle.waivers, s.key, s.version, scenario, 'copy');
             if (cf.length) results.push({ screen: s.key, version: s.version, scenario, category: 'copy', severity: worstSeverity(cf), findings: cf });
           }
           if (cks.accessibility.severity !== 'off') {

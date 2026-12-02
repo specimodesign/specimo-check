@@ -136,3 +136,19 @@ test('pixel layer: a changed page has regions; different heights are padded and 
   assert.ok(t.sizes);
   assert.ok(t.height > a.png.length / 1e9);
 });
+
+test('DSGN-288: native, a changed label without an id pairs by position and is a copy finding', () => {
+  let n = 0;
+  const el = (text, y, role = null) => ({ id: null, tag: role === 'button' ? 'button' : 'span', role, name: text, text: role ? '' : text, component: null, path: `native/${n++}`, visible: true, rect: { x: 20, y, w: 200, h: 20 }, styles: {} });
+  const design = { elements: [el('Keep me signed in', 400), el('Sign in', 450, 'button')] };
+  const impl = { elements: [el('Nie wylogowywuj', 402), el('Sign in', 452, 'button')] };
+  const r = compareSnapshots({ design, impl, native: true, copy: 'static', onlyKnownStyles: true });
+  assert.ok(!r.findings.some((f) => f.property === 'presence'), 'not reported missing');
+  const copy = r.findings.filter((f) => f.category === 'copy');
+  assert.equal(copy.length, 1);
+  assert.equal(copy[0].expected, 'Keep me signed in');
+  assert.equal(copy[0].actual, 'Nie wylogowywuj');
+  // far away or a different kind of element: still missing
+  const far = compareSnapshots({ design, impl: { elements: [el('Nie wylogowywuj', 700), el('Sign in', 452, 'button')] }, native: true, copy: 'static', onlyKnownStyles: true });
+  assert.ok(far.findings.some((f) => f.property === 'presence'));
+});

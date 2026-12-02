@@ -97,9 +97,15 @@ function colorFinding(file, i, col, value, rgb, tv, how) {
   if (best && best.d < 1) return { file, line: i + 1, col, value, token: best.name, exact: true, message: `${value} is the token ${best.name}: ${how(best)}` };
   return { file, line: i + 1, col, value, token: best && best.d < 40 ? best.name : undefined, exact: false, message: `${value} matches no design token${best && best.d < 40 ? ` (nearest: ${best.name})` : ''}` };
 }
-/** `text`: a font size, matched only against typography (and untyped) tokens; otherwise never against typography. */
-function lengthFinding(file, i, col, value, n, tv, how, text = false) {
-  const pool = tv.lengths.filter((t) => (text ? t.type === 'typography' || t.type === 'other' || !t.type : t.type !== 'typography'));
+/**
+ * `kind`: 'text' (a font size: typography and untyped tokens), 'radius' (corner radii: radius tokens, when the design
+ * has any) or 'space' (everything else: never typography, never radius when the design has radius tokens). DSGN-286.
+ */
+function lengthFinding(file, i, col, value, n, tv, how, kind = 'space') {
+  if (kind === true) kind = 'text';
+  if (kind === false) kind = 'space';
+  const hasRadius = tv.lengths.some((t) => t.type === 'radius');
+  const pool = tv.lengths.filter((t) => (kind === 'text' ? t.type === 'typography' || t.type === 'other' || !t.type : kind === 'radius' && hasRadius ? t.type === 'radius' : t.type !== 'typography' && !(hasRadius && t.type === 'radius')));
   const exact = pool.find((t) => Math.abs(t.px - n) < 0.01);
   if (exact) return { file, line: i + 1, col, value, token: exact.name, exact: true, message: `${value} is the token ${exact.name}: ${how(exact)}` };
   let best = null;
@@ -131,7 +137,7 @@ export function lintSwift(text, file, tv) {
     for (const m of line.matchAll(/(?:\.padding\((?:\.\w+,\s*)?|cornerRadius:\s*|\.cornerRadius\(|spacing:\s*|\.frame\((?:[^)]*?)(?:width|height|minHeight|minWidth):\s*|\.system\(size:\s*|\.offset\((?:x|y):\s*)(-?\d+(?:\.\d+)?)\b/g)) {
       const n = parseFloat(m[1]);
       if (n === 0 || Math.abs(n) === 1) continue;
-      out.push(lengthFinding(file, i, m.index + 1, m[1], n, tv, use, /\.system\(size:/.test(m[0])));
+      out.push(lengthFinding(file, i, m.index + 1, m[1], n, tv, use, /\.system\(size:/.test(m[0]) ? 'text' : /cornerRadius|Radius:/.test(m[0]) ? 'radius' : 'space'));
     }
   });
   return out;
@@ -145,10 +151,15 @@ export function lintKotlin(text, file, tv) {
     if (skipLine(raw)) return;
     const line = code(raw);
     for (const m of line.matchAll(/Color\s*\(\s*0x([0-9a-fA-F]{8})\s*\)/g)) out.push(colorFinding(file, i, m.index + 1, m[0], argb(m[1]), tv, use));
+    // Shadow blur/offset/spread come from a shadow (or are visual effects): not spacing (DSGN-286).
+    const shadows = [...line.matchAll(/(?:\bShadow|\.shadow|\.dropShadow)\(/g)].map((s) => { let depth = 0, j = s.index + s[0].length - 1; for (; j < line.length; j++) { if (line[j] === '(') depth++; else if (line[j] === ')' && --depth === 0) break; } return [s.index, j]; });
     for (const m of line.matchAll(/(?<![\w.])(-?\d+(?:\.\d+)?)\.(dp|sp)\b/g)) {
       const n = parseFloat(m[1]);
       if (n === 0 || Math.abs(n) === 1) continue;
-      out.push(lengthFinding(file, i, m.index + 1, m[0], n, tv, use, m[2] === 'sp'));
+      if (shadows.some(([a, b]) => m.index > a && m.index < b)) continue;
+      const before = line.slice(0, m.index);
+      const radius = /(RoundedCornerShape|CornerSize|cornerRadius)\([^()]*$/.test(before) || /Radius\s*=\s*$/.test(before);
+      out.push(lengthFinding(file, i, m.index + 1, m[0], n, tv, use, m[2] === 'sp' ? 'text' : radius ? 'radius' : 'space'));
     }
   });
   return out;
@@ -183,7 +194,7 @@ export function lintReactNative(text, file, tv) {
       if (!RN_KEYS.test(m[1])) continue;
       const n = parseFloat(m[2]);
       if (n === 0 || Math.abs(n) === 1) continue;
-      out.push(lengthFinding(file, i, m.index + 1, `${m[1]}: ${m[2]}`, n, tv, (t) => `use theme value ${t.name}`, /^(fontSize|lineHeight|letterSpacing)$/.test(m[1])));
+      out.push(lengthFinding(file, i, m.index + 1, `${m[1]}: ${m[2]}`, n, tv, (t) => `use theme value ${t.name}`, /^(fontSize|lineHeight|letterSpacing)$/.test(m[1]) ? 'text' : /Radius$/.test(m[1]) ? 'radius' : 'space'));
     }
   });
   return out;
