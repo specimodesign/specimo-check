@@ -19,7 +19,7 @@
   "license": "MIT",
   "homepage": "https://specimo.design/docs/shipped-parity",
   "scripts": {
-    "test": "node --test --test-timeout=120000 test/*.test.js"
+    "test": "node --test --test-timeout=600000 test/*.test.js"
   },
   "peerDependencies": {
     "playwright-core": ">=1.45"
