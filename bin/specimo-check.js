@@ -42,7 +42,7 @@ Exit codes: 0 no blocking findings · 1 blocking findings · 2 the check could n
 
 // `specimo-check import screens` (DSGN-250, E13): capture routes of a running web app and import them as screens.
 if (process.argv[2] === 'import') {
-  const { values: io, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { 'base-url': { type: 'string' }, route: { type: 'string', multiple: true }, component: { type: 'string', multiple: true }, viewport: { type: 'string' }, 'storage-state': { type: 'string' }, 'dry-run': { type: 'boolean' }, source: { type: 'string' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const { values: io, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { 'base-url': { type: 'string' }, route: { type: 'string', multiple: true }, component: { type: 'string', multiple: true }, platform: { type: 'string' }, native: { type: 'string' }, snapshots: { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string' }, 'storage-state': { type: 'string' }, 'dry-run': { type: 'boolean' }, source: { type: 'string' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
   const usage = 'Usage: specimo import screens --base-url http://localhost:3000 --route / --route /events[=key] [--viewport desktop|mobile|1280x800] [--storage-state auth.json] [--dry-run]\n  Captures each route in a headless browser and imports it as a Specimo screen (draft), with values mapped to your tokens.\n  Import tokens and components first (specimo import tokens …): a screen that uses something missing is refused, with the list.\n';
   if (io.help || !['screens', 'components'].includes(positionals[0])) { process.stdout.write(usage + 'Or: specimo import components --base-url <url> --route /styleguide --component button=.btn --component card=.card\n  Each matching element becomes a variant (named by data-specimo-variant or a modifier class like btn--primary); elements marked data-specimo-component are found automatically.\n'); process.exit(io.help ? 0 : 2); }
   const kind = positionals[0];
@@ -52,6 +52,18 @@ if (process.argv[2] === 'import') {
   const api = (io.api || process.env.SPECIMO_API || c.api || DEFAULT_API).replace(/\/+$/, '');
   const tok = io.token || process.env.SPECIMO_TOKEN || (() => { try { return JSON.parse(fs.readFileSync(CRED_FILE, 'utf8'))?.[api]?.token; } catch { return null; } })();
   if (!tok) fail('no token. Set SPECIMO_TOKEN or run `specimo login`.');
+  if (io.native) {
+    // Native apps (DSGN-256): the snapshots your iOS/Android/React Native Specimo tests wrote become screens.
+    if (!['ios', 'android'].includes(io.native)) fail('--native takes ios or android');
+    const { importNative } = await import('../src/native-import.js');
+    let r;
+    try { r = await importNative({ components: kind === 'components', dir: io.snapshots ?? c.check?.native?.snapshots ?? 'specimo-snapshots', platform: io.native, screens: io.screen, api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
+    catch (e) { fail(e.message.split('\n')[0]); }
+    const p = r.plan;
+    const out = io.json ? JSON.stringify(r, null, 2) : [r.error && `✗ ${r.error}`, p && `${r.applied ? 'Imported' : 'Plan (dry run, nothing written)'} · ${io.native}`, p && (kind === 'components' ? `  components: ${['create', 'update', 'unchanged'].filter((k) => p.components[k].length).map((k) => `${p.components[k].length} ${k}`).join(', ') || 'none'}` : `  screens: ${['create', 'version', 'unchanged'].filter((k) => p.screens[k].length).map((k) => `${p.screens[k].length} ${k === 'version' ? 'new version' : k}`).join(', ') || 'none'}`), ...(p?.blocked ?? []).map((b) => `  ✗ ${b.screen}: ${b.nextSteps.join(' ')}`), r.report && `  values: ${r.report.exact} matched a token, ${r.report.near.length} close to one, ${r.report.unmatched.length} without a token`].filter(Boolean).join('\n');
+    process.stdout.write(out + '\n', () => process.exit(r.applied || (io['dry-run'] && p && !p.blocked.length) ? 0 : 1));
+    await new Promise(() => {});
+  }
   const baseURL = io['base-url'] || c.check?.baseURL;
   if (!baseURL) fail('where does your app run? Pass --base-url http://localhost:3000.');
   const routes = (io.route ?? []).map((r) => { const [route, key] = r.split('='); return { route, ...(key ? { key } : {}) }; });
@@ -60,7 +72,7 @@ if (process.argv[2] === 'import') {
   const { importScreens, importComponents } = await import('../src/capture.js');
   const componentSelectors = Object.fromEntries((io.component ?? []).map((c) => { const i = c.indexOf('='); return i > 0 ? [c.slice(0, i), c.slice(i + 1)] : [c, `.${c}`]; }));
   let r;
-  try { r = kind === 'components' ? await importComponents({ baseURL, routes: routes.map((x) => x.route), components: componentSelectors, viewport: vp, storageState: io['storage-state'], api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }) : await importScreens({ baseURL, routes, viewport: vp, storageState: io['storage-state'], api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
+  try { r = kind === 'components' ? await importComponents({ baseURL, routes: routes.map((x) => x.route), components: componentSelectors, viewport: vp, storageState: io['storage-state'], api, token: tok, platform: io.platform, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }) : await importScreens({ platform: io.platform, baseURL, routes, viewport: vp, storageState: io['storage-state'], api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
   catch (e) { fail(e.message.split('\n')[0]); }
   if (io.json) { process.stdout.write(JSON.stringify(r, null, 2) + '\n', () => process.exit(r.applied || (io['dry-run'] && r.plan) ? 0 : 1)); await new Promise(() => {}); }
   const p = r.plan;

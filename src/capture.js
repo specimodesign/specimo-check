@@ -270,7 +270,7 @@ export async function importComponents(o) {
   const components = groupComponents(found);
   for (const c of components) log(`  ${c.key}: ${c.variants.map((v) => v.name).join(', ')}`);
   if (!components.length) return { projectId, applied: false, problems, plan: null, error: 'no components found (pass --component key=selector, or mark elements with data-specimo-component)' };
-  const res = await fetch(`${o.api}/api/v1/projects/${projectId}/import`, { method: 'POST', headers: h, body: JSON.stringify({ platform: 'web', source: o.source, dryRun: !!o.dryRun, components }) });
+  const res = await fetch(`${o.api}/api/v1/projects/${projectId}/import`, { method: 'POST', headers: h, body: JSON.stringify({ platform: o.platform === 'react-native' ? 'react-native' : 'web', source: o.source, dryRun: !!o.dryRun, components }) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) return { projectId, applied: false, problems, error: errorText(body, res.status), plan: body.plan ?? null };
   return { projectId, problems, ...body };
@@ -318,7 +318,7 @@ export async function importScreens(o) {
         const c = await page.evaluate(captureInPage, {});
         for (const f of c.fontFaces ?? []) if (!faces.has(f.url)) faces.set(f.url, f);
         const key = r.key ?? keyForRoute(r.route);
-        screens.push({ faces: c.fontFaces ?? [], key, name: r.name ?? (c.title?.split(/\s[|·–—-]\s|\s\|\s?/)[0].replace(/[\s\W]+$/u, '').trim() || key), route: r.route.split(/[?#]/)[0] || '/', capture: { format: 1, platform: 'web', width: c.width, height: c.height, boxSizing: c.boxSizing, root: c.root } });
+        screens.push({ faces: c.fontFaces ?? [], key, name: r.name ?? (c.title?.split(/\s[|·–—-]\s|\s\|\s?/)[0].replace(/[\s\W]+$/u, '').trim() || key), route: r.route.split(/[?#]/)[0] || '/', capture: { format: 1, platform: o.platform === 'react-native' ? 'react-native' : 'web', width: c.width, height: c.height, boxSizing: c.boxSizing, root: c.root } });
         log(`  captured ${r.route} → ${key}${c.truncated ? ' (large page: first 4000 elements)' : ''}`);
       } catch (e) {
         problems.push({ route: r.route, error: e.message.split('\n')[0] });
@@ -349,7 +349,7 @@ export async function importScreens(o) {
   const faceCss = (list) => list.filter((f) => assetFor.has(f.url)).map((f) => { const a = assetFor.get(f.url); return `@font-face { font-family: "${f.family}"; src: url(asset:${a.name}) format("${a.ext === 'ttf' ? 'truetype' : a.ext === 'otf' ? 'opentype' : a.ext}"); font-weight: ${f.weight}; font-style: ${f.style}; font-display: ${f.display};${f.unicodeRange ? ` unicode-range: ${f.unicodeRange};` : ''} }`; }).join('\n');
   const payloadScreens = screens.map(({ faces: list, ...s }) => ({ ...s, ...(faceCss(list) ? { headCss: faceCss(list) } : {}) }));
   if (assets.length) log(`  ${assets.length} font file(s) included`);
-  const res = await fetch(`${o.api}/api/v1/projects/${projectId}/import`, { method: 'POST', headers: h, body: JSON.stringify({ platform: 'web', source: o.source, dryRun: !!o.dryRun, screens: payloadScreens, assets }) });
+  const res = await fetch(`${o.api}/api/v1/projects/${projectId}/import`, { method: 'POST', headers: h, body: JSON.stringify({ platform: o.platform === 'react-native' ? 'react-native' : 'web', source: o.source, dryRun: !!o.dryRun, screens: payloadScreens, assets }) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) return { projectId, applied: false, problems, error: errorText(body, res.status), plan: body.plan ?? null };
   return { projectId, problems, ...body };
