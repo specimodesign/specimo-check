@@ -282,19 +282,47 @@ function errorText(body, status) {
   return `${body.message ?? `Specimo answered ${status}`}${issue ? ` (${[issue.path].flat().join('.')}: ${issue.message})` : ''}`;
 }
 
-/** `/` → home, `/events/123?x=1` → events-123. */
+/** `/` → home, `/events/123` → events-123, `/dashboard?as=specialist` → dashboard-as-specialist (DSGN-311: the query is kept). */
 export function keyForRoute(route) {
-  const p = route.split(/[?#]/)[0].replace(/^\/+|\/+$/g, '');
-  return (p || 'home').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64) || 'home';
+  const [p0, q = ''] = route.split('#')[0].split('?');
+  const p = p0.replace(/^\/+|\/+$/g, '') || 'home';
+  return `${p}${q ? `-${q}` : ''}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64).replace(/-$/, '') || 'home';
 }
+
+/**
+ * DSGN-311: `--route` values: `/events`, `/events=key`, `/dashboard?as=specialist`, `/dashboard?as=specialist=key`.
+ * Query parameters use "=" too, so a trailing "=key" counts only when there is one "=" more than the parameters need.
+ */
+export function parseRouteArg(arg) {
+  const q = arg.indexOf('?');
+  if (q < 0) {
+    const i = arg.indexOf('=');
+    return i < 0 ? { route: arg } : { route: arg.slice(0, i), key: arg.slice(i + 1) };
+  }
+  const query = arg.slice(q + 1);
+  const params = query.split('&').filter(Boolean).length;
+  const eq = (query.match(/=/g) ?? []).length;
+  if (eq <= params) return { route: arg };
+  const i = arg.lastIndexOf('=');
+  return { route: arg.slice(0, i), key: arg.slice(i + 1) };
+}
+
+/** The route a screen keeps: path and query (the same page for two roles is two routes), never the #fragment. */
+export const routeOf = (route) => route.split('#')[0] || '/';
 
 /**
  * Captures each route of a running app and imports the screens.
  * @param {{ baseURL: string, routes: { route: string, key?: string, name?: string }[], viewport?: { width: number, height: number },
- *   storageState?: string, api: string, token: string, dryRun?: boolean, source?: string, chromium?: any, log?: (s: string) => void,
+ *   storageState?: string, api: string, token: string, dryRun?: boolean, source?: string, chromium?: any, log?: (s: string) => void, allowStatus?: number[],
  *   userAgent?: string }} o
  */
 export async function importScreens(o) {
+  // DSGN-312: web pages are captured faithfully (their own CSS and DOM). The element-tree rebuild below is kept for
+  // React Native web apps, whose screens are converted for the native exports.
+  if (o.platform !== 'react-native') {
+    const { importScreensFaithful } = await import('./faithful.js');
+    return importScreensFaithful({ ...o, keyForRoute, routeOf });
+  }
   const log = o.log ?? (() => {});
   const h = { authorization: `Bearer ${o.token}`, 'content-type': 'application/json', 'user-agent': o.userAgent ?? 'specimo-check' };
   const who = await fetch(`${o.api}/api/v1/whoami`, { headers: h });
@@ -313,12 +341,13 @@ export async function importScreens(o) {
       try {
         const res = await page.goto(url, { waitUntil: 'load', timeout: 45_000 });
         await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {}); // apps that keep polling never go idle
-        if (res && res.status() >= 400) throw new Error(`HTTP ${res.status()}`);
+        // DSGN-311: error pages can be imported on purpose (--allow-status 404).
+        if (res && res.status() >= 400 && !(o.allowStatus ?? []).includes(res.status())) throw new Error(`HTTP ${res.status()} (pass --allow-status ${res.status()} to import it anyway)`);
         await page.evaluate(() => document.fonts?.ready);
         const c = await page.evaluate(captureInPage, {});
         for (const f of c.fontFaces ?? []) if (!faces.has(f.url)) faces.set(f.url, f);
         const key = r.key ?? keyForRoute(r.route);
-        screens.push({ faces: c.fontFaces ?? [], key, name: r.name ?? (c.title?.split(/\s[|·–—-]\s|\s\|\s?/)[0].replace(/[\s\W]+$/u, '').trim() || key), route: r.route.split(/[?#]/)[0] || '/', capture: { format: 1, platform: o.platform === 'react-native' ? 'react-native' : 'web', width: c.width, height: c.height, boxSizing: c.boxSizing, root: c.root } });
+        screens.push({ faces: c.fontFaces ?? [], key, name: r.name ?? (c.title?.split(/\s[|·–—-]\s|\s\|\s?/)[0].replace(/[\s\W]+$/u, '').trim() || key), route: routeOf(r.route), capture: { format: 1, platform: o.platform === 'react-native' ? 'react-native' : 'web', width: c.width, height: c.height, boxSizing: c.boxSizing, root: c.root } });
         log(`  captured ${r.route} → ${key}${c.truncated ? ' (large page: first 4000 elements)' : ''}`);
       } catch (e) {
         problems.push({ route: r.route, error: e.message.split('\n')[0] });
