@@ -66,10 +66,14 @@ export function toEngineSnapshot(s) {
   };
 }
 
-/** DSGN-284: Specimo's native exports mark component roots as `id@component`; split it back into id and component. */
+/**
+ * DSGN-284 / DSGN-316: component roots carry `id@component` or `id@component:variant` (written by Specimo's native
+ * exports, the helpers, or the app itself); split it back into id, component and variant.
+ */
 export function splitComponent(e) {
-  const m = typeof e.id === 'string' ? e.id.match(/^(.*)@([a-z0-9][a-z0-9-]*)$/) : null;
-  return m ? { ...e, id: m[1] || null, component: e.component ?? m[2] } : e;
+  const m = typeof e.id === 'string' ? e.id.match(/^(.*)@([a-z0-9][a-z0-9-]*)(?::([a-z0-9][a-z0-9-]*))?$/) : null;
+  if (!m) return e;
+  return { ...e, id: m[1] || null, component: e.component ?? m[2], ...(m[3] && !e.variant ? { variant: m[3] } : {}) };
 }
 
 /** Platforms sometimes report one control twice (a Toggle and its switch): keep the first of same-role, same-frame pairs. */

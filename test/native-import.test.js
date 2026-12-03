@@ -91,3 +91,26 @@ test('DSGN-285: localized snapshots are compared, never imported', async () => {
   assert.equal(r.applied, false);
   assert.match(r.error, /no default-state snapshots/);
 });
+
+test('DSGN-316: id@component:variant carries the variant; ids that only look similar are left alone', async () => {
+  const { splitComponent } = await import('../src/native.js');
+  assert.deepEqual(splitComponent({ id: 'submit@button:primary' }), { id: 'submit', component: 'button', variant: 'primary' });
+  assert.deepEqual(splitComponent({ id: '@card' }), { id: null, component: 'card' });
+  assert.deepEqual(splitComponent({ id: 'submit@button' }), { id: 'submit', component: 'button' });
+  assert.deepEqual(splitComponent({ id: 'tab:1' }), { id: 'tab:1' });
+  assert.deepEqual(splitComponent({ id: 'a@B' }), { id: 'a@B' });
+  assert.deepEqual(splitComponent({ id: 'a@button:Primary' }), { id: 'a@button:Primary' });
+});
+
+test('DSGN-316: a capture node keeps the variant; the id is the part before @, as in shipped parity', () => {
+  const root = buildLayout({ width: 400, height: 300, elements: [
+    { id: 'submit@button:primary', role: 'button', label: 'Pay', frame: [16, 16, 200, 44] },
+    { id: 'plain', role: 'button', label: 'More', frame: [16, 80, 200, 44] },
+  ] });
+  const [submit, plain] = root.children;
+  assert.equal(submit.id, 'submit');
+  assert.equal(submit.component, 'button');
+  assert.equal(submit.variant, 'primary');
+  assert.equal(plain.id, 'plain');
+  assert.ok(!('rawId' in submit) && !('variant' in plain));
+});

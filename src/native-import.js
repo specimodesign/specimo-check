@@ -9,6 +9,7 @@
  * text sizes are estimated from frame heights, and images are cropped from the screenshot.
  */
 import { readNativeSnapshots, splitComponent } from './native.js';
+import { resolveId } from './components-file.js';
 
 const LEAF = new Set(['text', 'heading', 'link', 'textbox', 'checkbox', 'switch', 'radio', 'image', 'slider']);
 const SIZED = new Set(['button', 'textbox', 'image', 'checkbox', 'switch', 'radio', 'slider']);
@@ -40,9 +41,13 @@ export function estimateFontSize(h, w = 0, chars = 0) {
 const overlap = (a, b) => Math.max(0, Math.min(right(a), right(b)) - Math.max(a[0], b[0])) * Math.max(0, Math.min(bottom(a), bottom(b)) - Math.max(a[1], b[1]));
 
 /** Visible, de-duplicated elements: one control reported twice keeps the first; text mostly covered by bigger text is a leftover. */
-function prepare(elements) {
+function prepare(elements, file = null) {
   const out = [];
-  for (const e of elements.map(splitComponent)) {
+  for (const raw of elements) {
+    let e = splitComponent(raw);
+    // DSGN-316: an id the app already has can be mapped to a component in specimo.components.json.
+    const mapped = !e.component ? resolveId(file, e.id) : null;
+    if (mapped) e = { ...e, ...mapped };
     const f = e.frame;
     if (!f || f[2] <= 0 || f[3] <= 0) continue;
     const dup = out.find((o) => o.role === e.role && Math.abs(o.frame[0] - f[0]) < 3 && Math.abs(o.frame[1] - f[1]) < 3 && Math.abs(o.frame[2] - f[2]) < 4 && Math.abs(o.frame[3] - f[3]) < 4);
@@ -56,8 +61,8 @@ function prepare(elements) {
  * The layout engine. `palette[i]` = { bg, fg, image } sampled for element i (optional); `rootBg` the screen colour.
  * Returns a capture root node.
  */
-export function buildLayout(snapshot, palette = [], rootBg = null) {
-  const els = prepare(snapshot.elements).map((e, i) => ({ ...e, i, kids: [] }));
+export function buildLayout(snapshot, palette = [], rootBg = null, file = null) {
+  const els = prepare(snapshot.elements, file).map((e, i) => ({ ...e, i, kids: [] }));
   const root = { frame: [0, 0, snapshot.width, snapshot.height], kids: [], root: true, bg: rootBg };
   // Containment: biggest first, each element goes into the smallest earlier element (or the screen) that contains it.
   const placed = [root];
@@ -80,6 +85,7 @@ export function buildLayout(snapshot, palette = [], rootBg = null) {
     const n = { tag, style: {} };
     if (e.id) n.id = e.id;
     if (e.component) n.component = e.component;
+    if (e.component && e.variant) n.variant = e.variant;
     if (role === 'checkbox' || role === 'switch' || role === 'radio') { n.role = role; n.attrs = { type: role === 'radio' ? 'radio' : 'checkbox', ...(e.value === true || e.checked ? { checked: '' } : {}) }; }
     if (role === 'textbox') n.attrs = { type: 'text', placeholder: e.placeholder || e.label || e.text || '' };
     if (role === 'image') { n.label = e.label || ''; if (pal.image) n.attrs = { src: pal.image }; }
@@ -225,7 +231,7 @@ export async function importNative(o) {
     const page = await (await browser.newContext()).newPage();
     await page.setContent('<!doctype html><html><body></body></html>');
     for (const s of wanted) {
-      const els = prepare(s.elements);
+      const els = prepare(s.elements, o.componentsFile ?? null);
       const rects = [[0, 0, s.width, s.height], ...els.map((e) => e.frame)];
       const crops = [false, ...els.map((e) => e.role === 'image')];
       let budget = 600_000;

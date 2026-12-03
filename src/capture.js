@@ -7,6 +7,7 @@
  * recognition on the server) and only the computed styles that matter: those that differ from the browser's default
  * for that tag, and inherited ones only where they change from the parent.
  */
+import { applyIdentity } from './components-file.js';
 
 /** In the page. Returns { width, height, title, root } or throws. */
 export function captureInPage(opts = {}) {
@@ -257,6 +258,7 @@ export async function importComponents(o) {
         await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
         if (res && res.status() >= 400) throw new Error(`HTTP ${res.status()}`);
         const r = await page.evaluate(captureInPage, { components: o.components ?? {} });
+        for (const f of r.components) if (f.node) for (const child of f.node.children ?? []) applyIdentity(o.componentsFile ?? null, child); // DSGN-316: instances inside a component
         found.push(...r.components);
         for (const e of r.components.filter((x) => x.error)) problems.push({ route, error: e.error });
       } catch (e) {
@@ -345,6 +347,7 @@ export async function importScreens(o) {
         if (res && res.status() >= 400 && !(o.allowStatus ?? []).includes(res.status())) throw new Error(`HTTP ${res.status()} (pass --allow-status ${res.status()} to import it anyway)`);
         await page.evaluate(() => document.fonts?.ready);
         const c = await page.evaluate(captureInPage, {});
+        applyIdentity(o.componentsFile ?? null, c.root); // DSGN-316
         for (const f of c.fontFaces ?? []) if (!faces.has(f.url)) faces.set(f.url, f);
         const key = r.key ?? keyForRoute(r.route);
         screens.push({ faces: c.fontFaces ?? [], key, name: r.name ?? (c.title?.split(/\s[|·–—-]\s|\s\|\s?/)[0].replace(/[\s\W]+$/u, '').trim() || key), route: routeOf(r.route), capture: { format: 1, platform: o.platform === 'react-native' ? 'react-native' : 'web', width: c.width, height: c.height, boxSizing: c.boxSizing, root: c.root } });
