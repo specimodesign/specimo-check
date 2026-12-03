@@ -27,6 +27,7 @@ before(async () => {
         plan: { assets: [], collections: [], tokens: { create: [], update: [], unchanged: [] }, components: { create: [], update: [], unchanged: [] }, screens: { create: (body.screens ?? []).map((s) => s.key), version: [], unchanged: [] }, blocked: [], routeConflicts: [], mappings: { propose: ids.filter((i) => !i.startsWith('chip|')), unchanged: [], unknown: ids.filter((i) => i.startsWith('chip|')) } },
         report: { exact: 0, near: [], unmatched: [] },
         identity: body.screens?.length ? { instances: { button: 1 }, unknownComponents: [{ component: 'chip', count: 2 }], unknownVariants: [{ component: 'button', variant: 'ghost', count: 1 }], droppedChildren: 1 } : { instances: {}, unknownComponents: [], unknownVariants: [], droppedChildren: 0 },
+        provenance: (body.screens ?? []).some((x) => x.capture?.root?.inferred) ? { nodes: 48, measuredNodes: 42, inferredGroups: { layout: 0, style: 3, font: 2, size: 0 } } : { nodes: 5, measuredNodes: 0, inferredGroups: { layout: 0, style: 0, font: 0, size: 0 } },
         screens: [],
       }));
     });
@@ -105,6 +106,7 @@ test('import screens --native beside a components file: the capture carries the 
   assert.deepEqual([submit.id, submit.component, submit.variant], ['login-submit', 'button', 'primary']);
   assert.deepEqual([skip.id, skip.component, skip.variant], ['skip', 'button', 'ghost']);
   assert.ok(!('rawId' in skip));
+  assert.doesNotMatch(r.stdout, /measured in the app/, 'nothing was measured, so nothing is claimed');
   assert.match(r.stdout, /component instances: 1 \(button 1\) · unknown: chip ×2 · unknown variants: button:ghost ×1 · 1 captured child dropped/);
 });
 
@@ -121,4 +123,26 @@ test('no components file: the import runs and prints no identity line', async ()
   const r = await run(cwd, ['import', 'components', '--native', 'ios', '--snapshots', 'snaps']);
   assert.equal(r.code, 0, r.stderr + r.stdout);
   assert.doesNotMatch(r.stdout, /component instances|unknown/);
+});
+
+test('DSGN-317: a format 2 snapshot imports from its measured tree; a format 1 snapshot beside it still uses frames', async () => {
+  const { readFileSync } = await import('node:fs');
+  const tree = JSON.parse(readFileSync(new URL('./fixtures-card-tree.json', import.meta.url), 'utf8'));
+  const cwd = project({
+    'snaps/event.default.light.android.specimo.json': { ...snapshot, platform: 'android', format: 2, screen: 'event', tree },
+    'snaps/login.default.light.android.specimo.json': { ...snapshot, platform: 'android' },
+  });
+  const r = await run(cwd, ['import', 'screens', '--native', 'android', '--snapshots', 'snaps']);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const [event, login] = requests[0].body.screens;
+  assert.equal(event.key, 'event');
+  const card = event.capture.root.children[0];
+  assert.equal(card.style['background-color'], '#F4F1EA', 'the declared colour, not one sampled from a screenshot');
+  assert.equal(card.style.gap, '12px');
+  assert.deepEqual(card.inferred, []);
+  assert.equal(login.key, 'login');
+  assert.ok(!('inferred' in login.capture.root), 'the frame engine does not claim measured values');
+  assert.match(r.stdout, /event: measured tree, 8 elements/);
+  assert.match(r.stdout, /login: 2 elements → layout/);
+  assert.match(r.stdout, /measured in the app: 42 of 48 elements · estimated: style 3, font 2/);
 });

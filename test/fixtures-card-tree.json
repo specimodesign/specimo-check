@@ -1,0 +1,125 @@
+{
+  "type": "view",
+  "component": {
+    "name": "Screen",
+    "props": {}
+  },
+  "layout": {
+    "direction": "column",
+    "padding": [
+      40,
+      24,
+      0,
+      24
+    ],
+    "align": "stretch",
+    "justify": "start"
+  },
+  "style": {
+    "background": "#FFFFFF"
+  },
+  "size": {
+    "grow": 1
+  },
+  "children": [
+    {
+      "type": "view",
+      "id": "event-card",
+      "component": {
+        "name": "EventCard",
+        "props": {}
+      },
+      "layout": {
+        "direction": "column",
+        "gap": 12,
+        "padding": [
+          16,
+          16,
+          16,
+          16
+        ],
+        "align": "stretch",
+        "justify": "start"
+      },
+      "style": {
+        "background": "#F4F1EA",
+        "radius": 12,
+        "borderWidth": 1,
+        "borderColor": "#D9D4C7"
+      },
+      "children": [
+        {
+          "type": "text",
+          "text": "Jazz night",
+          "font": {
+            "size": 22,
+            "weight": 700,
+            "color": "#1B1B1F"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Piec Art, 20:00",
+          "font": {
+            "size": 15,
+            "color": "#5B5B66"
+          }
+        },
+        {
+          "type": "view",
+          "layout": {
+            "direction": "row",
+            "justify": "space-between",
+            "align": "center"
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "From 40 zł",
+              "font": {
+                "size": 15
+              }
+            },
+            {
+              "type": "button",
+              "id": "buy",
+              "component": {
+                "name": "PrimaryButton",
+                "props": {
+                  "title": "Buy ticket"
+                }
+              },
+              "layout": {
+                "direction": "column",
+                "padding": [
+                  12,
+                  20,
+                  12,
+                  20
+                ],
+                "align": "stretch",
+                "justify": "start"
+              },
+              "style": {
+                "background": "#3355FF",
+                "radius": 8
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Buy ticket",
+                  "font": {
+                    "size": 16,
+                    "weight": 600,
+                    "family": "Inter-SemiBold",
+                    "color": "#FFFFFF"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

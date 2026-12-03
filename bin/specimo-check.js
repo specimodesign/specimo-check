@@ -55,7 +55,7 @@ if (process.argv[2] === 'import') {
   // DSGN-316: specimo.components.json maps the app's own ids to components and says where components live in code.
   // Optional, but a file that is there and wrong stops the import before anything is uploaded.
   const { readComponentsFile, COMPONENTS_FILE } = await import('../src/components-file.js');
-  const { importMappings, identityLine } = await import('../src/import-mappings.js');
+  const { importMappings, identityLine, provenanceLine } = await import('../src/import-mappings.js');
   const cfPath = io['components-file'] ?? COMPONENTS_FILE;
   let componentsFile = null;
   try { componentsFile = readComponentsFile(cfPath); } catch (e) { fail(e.message); }
@@ -86,7 +86,7 @@ if (process.argv[2] === 'import') {
     try { r = await importNative({ componentsFile, components: kind === 'components', dir: io.snapshots ?? c.check?.native?.snapshots ?? 'specimo-snapshots', platform: io.native, screens: io.screen, api, token: tok, dryRun: !!io['dry-run'], source: io.source ?? path.basename(process.cwd()), userAgent: `specimo-check/${VERSION}`, log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
     catch (e) { fail(e.message.split('\n')[0]); }
     const p = r.plan;
-    const out = io.json ? JSON.stringify(r, null, 2) : [r.error && `✗ ${r.error}`, p && `${r.applied ? 'Imported' : 'Plan (dry run, nothing written)'} · ${io.native}`, p && (kind === 'components' ? `  components: ${['create', 'update', 'unchanged'].filter((k) => p.components[k].length).map((k) => `${p.components[k].length} ${k}`).join(', ') || 'none'}` : `  screens: ${['create', 'version', 'unchanged'].filter((k) => p.screens[k].length).map((k) => `${p.screens[k].length} ${k === 'version' ? 'new version' : k}`).join(', ') || 'none'}`), ...(p?.blocked ?? []).map((b) => `  ✗ ${b.screen}: ${b.nextSteps.join(' ')}`), r.report && `  values: ${r.report.exact} matched a token, ${r.report.near.length} close to one, ${r.report.unmatched.length} without a token`, identityLine(r.identity) && `  ${identityLine(r.identity)}`].filter(Boolean).join('\n');
+    const out = io.json ? JSON.stringify(r, null, 2) : [r.error && `✗ ${r.error}`, p && `${r.applied ? 'Imported' : 'Plan (dry run, nothing written)'} · ${io.native}`, p && (kind === 'components' ? `  components: ${['create', 'update', 'unchanged'].filter((k) => p.components[k].length).map((k) => `${p.components[k].length} ${k}`).join(', ') || 'none'}` : `  screens: ${['create', 'version', 'unchanged'].filter((k) => p.screens[k].length).map((k) => `${p.screens[k].length} ${k === 'version' ? 'new version' : k}`).join(', ') || 'none'}`), ...(p?.blocked ?? []).map((b) => `  ✗ ${b.screen}: ${b.nextSteps.join(' ')}`), r.report && `  values: ${r.report.exact} matched a token, ${r.report.near.length} close to one, ${r.report.unmatched.length} without a token`, identityLine(r.identity) && `  ${identityLine(r.identity)}`, provenanceLine(r.provenance) && `  ${provenanceLine(r.provenance)}`].filter(Boolean).join('\n');
     process.stdout.write(out + '\n', () => process.exit(r.applied || (io['dry-run'] && p && !p.blocked.length && !(p.routeConflicts ?? []).length) ? 0 : 1));
     await new Promise(() => {});
   }
@@ -123,6 +123,7 @@ if (process.argv[2] === 'import') {
   if (r.skipped?.length) lines.push(`  ${r.skipped.length} file(s) couldn't be fetched (e.g. ${r.skipped[0]})`);
   if (r.report && !p?.stylesheet) lines.push(`  values: ${r.report.exact} matched a token, ${r.report.near.length} close to one, ${r.report.unmatched.length} without a token${r.report.unmatched.length ? ` (e.g. ${r.report.unmatched.slice(0, 3).map((u) => `${u.property} ${u.value}`).join(', ')})` : ''}`);
   if (identityLine(r.identity)) lines.push(`  ${identityLine(r.identity)}`);
+  if (provenanceLine(r.provenance)) lines.push(`  ${provenanceLine(r.provenance)}`);
   if (r.problems?.length) lines.push(`  ${r.problems.length} route(s) couldn't be captured`);
   if (r.applied) lines.push(kind === 'components' ? '  Components wait in Specimo → Design system → Import review. Then import screens: they reference these components.' : (p?.stylesheet ? '  Screens are drafts captured from your app with its own CSS: review them in Specimo. To rebuild one with your design system, use "Rebuild with the design system" on the screen.' : '  Screens are drafts: review them in Specimo. Values without a token stay as they are; add tokens and re-import to map them.'));
   process.stdout.write(lines.join('\n') + '\n', () => process.exit(r.applied || (io['dry-run'] && p && !p.blocked.length && !(p.routeConflicts ?? []).length) ? 0 : 1));

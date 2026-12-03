@@ -9,8 +9,11 @@
  *     "width": 393, "height": 790, "image": "checkout.default.light.png",
  *     "elements": [{ "id": "pay", "role": "button"|"heading"|"link"|"image"|"text"|"textbox"|null, "label": "Pay now",
  *                    "text": "Pay now", "frame": [x, y, w, h], "component": "button"? }] }
+ * Format 2 (DSGN-317) is the same plus an optional "tree": the measured tree described in snapshot-tree.js. Shipped
+ * parity keeps reading "elements"; imports use the tree when it is there.
  */
 import fs from 'node:fs';
+import { validateTree } from './snapshot-tree.js';
 import path from 'node:path';
 
 const ROLE_TAG = { button: 'button', heading: 'h2', link: 'a', image: 'img', textbox: 'input', text: 'span' };
@@ -28,7 +31,9 @@ export function readNativeSnapshots(dir, platform) {
   for (const f of files) {
     try {
       const s = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-      if (s.format !== 1 || !s.screen || !Array.isArray(s.elements) || !(s.width > 0) || !(s.height > 0)) throw new Error('not a Specimo snapshot (format 1 with screen, width, height and elements)');
+      if ((s.format !== 1 && s.format !== 2) || !s.screen || !Array.isArray(s.elements) || !(s.width > 0) || !(s.height > 0)) throw new Error('not a Specimo snapshot (format 1 or 2 with screen, width, height and elements)');
+      // DSGN-317: format 2 may carry the screen as the app declares it; a tree that is wrong stops this snapshot.
+      if (s.tree !== undefined) { try { validateTree(s.tree); } catch (e) { throw new Error(`tree: ${e.message}`); } }
       if (platform && s.platform !== platform) continue;
       const png = s.image ? fs.readFileSync(path.join(dir, s.image)) : null;
       out.push({ ...s, file: f, png });

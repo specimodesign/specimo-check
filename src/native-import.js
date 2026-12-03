@@ -10,6 +10,7 @@
  */
 import { readNativeSnapshots, splitComponent } from './native.js';
 import { resolveId } from './components-file.js';
+import { treeToCapture, treeImages } from './tree-import.js';
 
 const LEAF = new Set(['text', 'heading', 'link', 'textbox', 'checkbox', 'switch', 'radio', 'image', 'slider']);
 const SIZED = new Set(['button', 'textbox', 'image', 'checkbox', 'switch', 'radio', 'slider']);
@@ -231,6 +232,18 @@ export async function importNative(o) {
     const page = await (await browser.newContext()).newPage();
     await page.setContent('<!doctype html><html><body></body></html>');
     for (const s of wanted) {
+      // DSGN-317: a format 2 snapshot carries the screen as the app declares it; nothing is estimated from frames.
+      if (s.tree && !o.components) {
+        const images = treeImages(s.tree);
+        const crops = images.length && s.png ? await page.evaluate(samplePalettesInPage, { png: s.png.toString('base64'), rects: images.map((n) => n.frame), crops: images.map(() => true), maxCropBytes: 120_000 }) : [];
+        let budget = 600_000;
+        const srcOf = new Map(images.map((n, i) => [n, crops[i]?.image && (budget -= crops[i].image.length) >= 0 ? crops[i].image : null]));
+        const { root, stats } = treeToCapture(s.tree, { width: s.width, height: s.height, file: o.componentsFile ?? null, image: (n) => srcOf.get(n) ?? null });
+        screens.push({ key: s.screen, name: s.screen.replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase()), capture: { format: 1, platform: s.platform, width: s.width, height: s.height, root } });
+        const skipped = Object.entries(stats.untranslated).map(([k, n]) => `${k} ×${n}`).join(', ');
+        log(`  ${s.screen}: measured tree, ${stats.nodes} elements${stats.inferred ? `, ${stats.inferred} value group(s) estimated` : ''}${skipped ? ` · not carried over: ${skipped}` : ''}`);
+        continue;
+      }
       const els = prepare(s.elements, o.componentsFile ?? null);
       const rects = [[0, 0, s.width, s.height], ...els.map((e) => e.frame)];
       const crops = [false, ...els.map((e) => e.role === 'image')];

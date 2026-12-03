@@ -28,6 +28,13 @@ export function identityLine(identity) {
   return parts.join(' · ');
 }
 
+/** How much of an import came from values measured in the app; empty when nothing was (web, format 1 snapshots). */
+export function provenanceLine(p) {
+  if (!p?.measuredNodes) return '';
+  const est = Object.entries(p.inferredGroups ?? {}).filter(([, n]) => n > 0).map(([g, n]) => `${g} ${n}`);
+  return `measured in the app: ${p.measuredNodes} of ${p.nodes} elements${est.length ? ` · estimated: ${est.join(', ')}` : ''}`;
+}
+
 /** @param {{ file: object, api: string, token: string, dryRun?: boolean, source?: string, userAgent?: string }} o */
 export async function importMappings(o) {
   const mappings = mappingsFromFile(o.file);

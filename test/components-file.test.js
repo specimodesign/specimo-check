@@ -86,3 +86,47 @@ test('native import: an existing id becomes a component through the file; an id 
   assert.equal(venue.component, 'tile');
   assert.equal(venue.id, 'venue-card');
 });
+
+// ── DSGN-317: match components by the name the app's code gives them ───────────────────────────────────────────────
+const typed = { version: 1, ids: { buy: 'card' }, types: { PrimaryButton: { component: 'button', variantProp: 'variant', defaultVariant: 'primary' }, EventCard: 'card', Chip: { component: 'chip' } }, code: {} };
+
+test('types: a wrong entry stops with the path', () => {
+  const cases = {
+    't1.json': [{ version: 1, types: { PrimaryButton: 'Button' } }, /types\.PrimaryButton/],
+    't2.json': [{ version: 1, types: { PrimaryButton: { component: 'button', variantProp: 5 } } }, /types\.PrimaryButton\.variantProp/],
+    't3.json': [{ version: 1, types: { 'Primary Button': 'button' } }, /types\.Primary Button/],
+    't4.json': [{ version: 1, types: { PrimaryButton: { component: 'button', defaultVariant: 'Big' } } }, /defaultVariant/],
+    't5.json': [{ version: 1, types: [] }, /types/],
+  };
+  for (const [name, [content, reason]] of Object.entries(cases)) {
+    const p = write(name, content);
+    assert.throws(() => readComponentsFile(p), (e) => e.message.startsWith(`${p}: `) && reason.test(e.message), name);
+  }
+  assert.deepEqual(readComponentsFile(write('t-ok.json', typed)).types.EventCard, 'card');
+});
+
+test('types: the component name decides, the variant comes from a prop or the default', async () => {
+  const { identify } = await import('../src/components-file.js');
+  assert.deepEqual(identify(typed, { tag: 'button' }, { name: 'PrimaryButton', props: { variant: 'secondary' } }), { tag: 'button', component: 'button', variant: 'secondary' });
+  assert.deepEqual(identify(typed, { tag: 'button' }, { name: 'PrimaryButton', props: { title: 'Pay' } }), { tag: 'button', component: 'button', variant: 'primary' });
+  assert.deepEqual(identify(typed, { tag: 'button' }, { name: 'PrimaryButton', props: { variant: 'Fancy One' } }), { tag: 'button', component: 'button', variant: 'primary' });
+  assert.deepEqual(identify(typed, { tag: 'div' }, { name: 'EventCard' }), { tag: 'div', component: 'card' });
+  assert.deepEqual(identify(typed, { tag: 'div' }, { name: 'Unknown' }), { tag: 'div' });
+  assert.deepEqual(identify(null, { tag: 'div' }, { name: 'EventCard' }), { tag: 'div' });
+});
+
+test('types: the id wins over the type name (written in the app first, then the ids section)', async () => {
+  const { identify } = await import('../src/components-file.js');
+  assert.deepEqual(identify(typed, { tag: 'button', id: 'pay@card' }, { name: 'PrimaryButton' }), { tag: 'button', id: 'pay', component: 'card' });
+  assert.deepEqual(identify(typed, { tag: 'button', id: 'buy' }, { name: 'PrimaryButton' }), { tag: 'button', id: 'buy', component: 'card' });
+});
+
+test('types: a measured tree gets its components from the names in it', async () => {
+  const { treeToCapture } = await import('../src/tree-import.js');
+  const { readFileSync } = await import('node:fs');
+  const card = JSON.parse(readFileSync(new URL('./fixtures-card-tree.json', import.meta.url), 'utf8'));
+  const { root } = treeToCapture(card, { width: 393, height: 800, file: { ...typed, ids: {} } });
+  assert.equal(root.children[0].component, 'card');
+  const button = root.children[0].children[2].children[1];
+  assert.deepEqual([button.component, button.variant, button.id], ['button', 'primary', 'buy']);
+});

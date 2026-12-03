@@ -7,6 +7,8 @@
  *     "code": { "button": { "ios": { "path": "Sources/UI/PrimaryButton.swift", "import": "", "props": { "primary": { "style": ".primary" } }, "notes": "" } } } }
  *
  * `ids` keys are exact ids or patterns with `*` (any run of characters); values are `key` or `key:variant`.
+ * `types` (DSGN-317) maps the names components have in the app's code, which a measured tree reports:
+ *   "types": { "PrimaryButton": { "component": "button", "variantProp": "variant", "defaultVariant": "primary" }, "EventCard": "card" }
  */
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -37,6 +39,16 @@ export function readComponentsFile(path) {
     if (!id || id.length > 120) fail(`ids: "${id.slice(0, 40)}" must be 1 to 120 characters`);
     if (typeof value !== 'string' || !VALUE.test(value)) fail(`ids.${id}: ${JSON.stringify(value)} must be "component" or "component:variant" in lowercase letters, digits and dashes`);
   }
+  const types = json.types ?? {};
+  if (!isObject(types)) fail('"types" must be an object of code name → component');
+  for (const [name, t] of Object.entries(types)) {
+    const at = `types.${name}`;
+    if (!/^[A-Za-z_$][\w$.]*$/.test(name)) fail(`${at}: a type name is the component's name in your code (letters, digits, _ and .)`);
+    const entry = typeof t === 'string' ? { component: t } : t;
+    if (!isObject(entry) || typeof entry.component !== 'string' || !KEY.test(entry.component)) fail(`${at}: must be a component key, or { "component": key, "variantProp"?, "defaultVariant"? }`);
+    if (entry.variantProp !== undefined && (typeof entry.variantProp !== 'string' || !entry.variantProp)) fail(`${at}.variantProp must be the name of a prop`);
+    if (entry.defaultVariant !== undefined && (typeof entry.defaultVariant !== 'string' || !KEY.test(entry.defaultVariant))) fail(`${at}.defaultVariant must use lowercase letters, digits and dashes`);
+  }
   const code = json.code ?? {};
   if (!isObject(code)) fail('"code" must be an object of component key → platform → mapping');
   for (const [key, platforms] of Object.entries(code)) {
@@ -51,7 +63,7 @@ export function readComponentsFile(path) {
       if (m.props !== undefined && (!isObject(m.props) || Object.values(m.props).some((v) => !isObject(v)))) fail(`${at}.props must be an object of variant → props`);
     }
   }
-  return { version: 1, ids, code };
+  return { version: 1, ids, types, code };
 }
 
 /** The line a JSON.parse error points at: from its position, or from the snippet newer Node versions quote. */
@@ -80,22 +92,37 @@ export function resolveId(file, id) {
   return parseValue(file.ids[hits[0]]);
 }
 
+/** The component a code name maps to (`types`), with the variant read from a prop when the entry names one. */
+export function resolveType(file, source) {
+  const t = source?.name && file?.types && Object.hasOwn(file.types, source.name) ? file.types[source.name] : null;
+  if (!t) return null;
+  const entry = typeof t === 'string' ? { component: t } : t;
+  const prop = entry.variantProp ? source.props?.[entry.variantProp] : undefined;
+  const variant = typeof prop === 'string' && KEY.test(prop) ? prop : entry.defaultVariant;
+  return variant ? { component: entry.component, variant } : { component: entry.component };
+}
+
 /**
- * One element (a native snapshot element or a capture node): an id the app wrote as `id@component[:variant]` is split
- * (the id is the part before `@`, as shipped parity reads it); otherwise the file decides. A component that is
- * already set is left alone.
+ * One element (a native snapshot element or a capture node). In order: a component that is already set is left
+ * alone; an id the app wrote as `id@component[:variant]` is split (the id is the part before `@`, as shipped parity
+ * reads it); the `ids` section; then `source` — the component's name and props in the app's code, when a measured
+ * tree reports them — through the `types` section.
  */
-export function identify(file, e) {
-  if (e.component || typeof e.id !== 'string') return e;
-  const m = e.id.match(WRITTEN);
-  if (m) {
-    if (m[1]) e.id = m[1]; else delete e.id;
-    e.component = m[2];
-    if (m[3]) e.variant = m[3];
-    return e;
+export function identify(file, e, source) {
+  if (e.component) return e;
+  if (typeof e.id === 'string') {
+    const m = e.id.match(WRITTEN);
+    if (m) {
+      if (m[1]) e.id = m[1]; else delete e.id;
+      e.component = m[2];
+      if (m[3]) e.variant = m[3];
+      return e;
+    }
+    const hit = resolveId(file, e.id);
+    if (hit) return Object.assign(e, hit);
   }
-  const hit = resolveId(file, e.id);
-  if (hit) Object.assign(e, hit);
+  const typed = resolveType(file, source);
+  if (typed) Object.assign(e, typed);
   return e;
 }
 
