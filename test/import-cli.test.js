@@ -204,3 +204,59 @@ test('iOS: snapshots written by the example app (SwiftUI and UIKit) import from 
   assert.match(r.stdout, /swiftui-card: measured tree, 8 elements/);
   assert.match(r.stdout, /uikit-card: measured tree, 7 elements/);
 });
+
+test('import components --native: a whole screen is not a component', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `row-${i}`, role: 'text', label: `Row ${i}`, frame: [16, 60 + i * 30, 358, 24] }));
+  const cwd = project({
+    'snaps/settings.default.light.ios.specimo.json': { ...snapshot, screen: 'settings', elements: many },
+    'snaps/button.primary.default.light.ios.specimo.json': { ...snapshot, screen: 'button.primary', elements: [{ id: 'save', role: 'button', label: 'Save', frame: [16, 190, 358, 48] }] },
+  });
+  const r = await run(cwd, ['import', 'components', '--native', 'ios', '--snapshots', 'snaps']);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const body = requests.at(-1).body;
+  assert.deepEqual(body.components.map((c) => c.key), ['button'], 'only the preview is imported');
+  assert.match(r.stdout + r.stderr, /settings[^\n]*looks like a screen[^\n]*button\.primary/);
+});
+
+test('import components --native with only screens: nothing is uploaded, and the message says what a preview is', async () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `row-${i}`, role: 'text', label: `Row ${i}`, frame: [16, 60 + i * 30, 358, 24] }));
+  const cwd = project({ 'snaps/settings.default.light.ios.specimo.json': { ...snapshot, screen: 'settings', elements: many } });
+  const before = requests.length;
+  const r = await run(cwd, ['import', 'components', '--native', 'ios', '--snapshots', 'snaps']);
+  assert.notEqual(r.code, 0);
+  assert.equal(requests.filter((x, i) => i >= before && /\/import$/.test(x.url ?? '')).length, 0);
+  assert.match(r.stdout + r.stderr, /no component previews/i);
+});
+
+// DSGN-318: a move is authored by the agent; the capture is its reference, kept on disk and never sent to Specimo.
+test('import screens --reference: a picture and the measured values per route, nothing uploaded, no token needed', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const app = http.createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<!doctype html><title>Sign in · Shop</title><style>body{margin:0;font:16px/24px Arial;color:#2a2f5b}
+      .note b{font-weight:700;text-decoration:underline}.soft{color:#8a8ca3;font-weight:400}#cookie{position:fixed;bottom:0}</style>
+      <main><label>Phone <span class="soft">(optional)</span></label><p class="note">I agree to the <b>Terms</b></p></main><div id="cookie">Cookies</div>`);
+  });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'specimo-ref-'));
+  requests = [];
+  const env = { ...process.env, SPECIMO_API: api };
+  delete env.SPECIMO_TOKEN;
+  const r = await new Promise((resolve) => execFile(process.execPath, [BIN, 'import', 'screens', '--base-url', `http://127.0.0.1:${app.address().port}`, '--route', '/login=sign-in', '--viewport', 'mobile', '--hide', '#cookie', '--reference', dir], { env, cwd: dir }, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })));
+  app.close();
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(requests.length, 0, 'nothing is sent to Specimo');
+  assert.ok(existsSync(join(dir, 'sign-in.390.png')), r.stdout);
+  const ref = JSON.parse(readFileSync(join(dir, 'sign-in.390.json'), 'utf8'));
+  assert.equal(ref.route, '/login');
+  assert.equal(ref.width, 390);
+  const flat = [];
+  (function walk(n) { flat.push(n); (n.children ?? []).forEach(walk); })(ref.root);
+  const text = (t) => flat.find((n) => n.text === t);
+  assert.equal(text('(optional)').style.color, 'rgb(138, 140, 163)', 'a run inside a line keeps its own colour');
+  assert.equal(text('Terms').style['font-weight'], '700');
+  assert.equal(text('Terms').style['text-decoration-line'], 'underline');
+  assert.ok(!flat.some((n) => n.text === 'Cookies'), 'hidden elements are left out');
+  assert.match(r.stdout, /sign-in\.390\.png/);
+  assert.match(r.stdout, /nothing was sent to Specimo/i);
+});

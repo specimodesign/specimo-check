@@ -228,10 +228,19 @@ export async function importNative(o) {
   const browser = await chromium.launch();
   const screens = [];
   const components = [];
+  const skippedScreens = [];
   try {
     const page = await (await browser.newContext()).newPage();
     await page.setContent('<!doctype html><html><body></body></html>');
     for (const s of wanted) {
+      // A component preview is one component on its own, named component.variant. A snapshot with no variant in its
+      // name and a screenful of elements is a screen someone pointed the component import at: importing it would make
+      // a "component" out of every screen.
+      if (o.components && !s.screen.includes('.') && s.elements.length >= 15) {
+        skippedScreens.push(s.screen);
+        log(`  ✗ ${s.screen} looks like a screen (${s.elements.length} elements), not a component preview: capture each component on its own and name the snapshot component.variant, e.g. button.primary`);
+        continue;
+      }
       // DSGN-317: a format 2 snapshot carries the screen as the app declares it; nothing is estimated from frames.
       if (s.tree && !o.components) {
         const images = treeImages(s.tree);
@@ -266,6 +275,7 @@ export async function importNative(o) {
   } finally {
     await browser.close();
   }
+  if (o.components && !components.length) return { projectId, applied: false, plan: null, error: `no component previews in the snapshots${skippedScreens.length ? ` (${skippedScreens.join(', ')} ${skippedScreens.length === 1 ? 'is a screen' : 'are screens'})` : ''}: capture each component on its own, named component.variant (e.g. button.primary), or mark components in screens with id@component:variant and import the screens` };
   const res = await fetch(`${o.api}/api/v1/projects/${projectId}/import`, { method: 'POST', headers: h, body: JSON.stringify({ platform: wanted[0].platform, source: o.source, dryRun: !!o.dryRun, ...(o.components ? { components } : { screens }) }) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) return { projectId, applied: false, error: body.message ?? `Specimo answered ${res.status}`, plan: body.plan ?? null };

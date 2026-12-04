@@ -120,6 +120,19 @@ export function matchElements(design, impl, opts = {}) {
     }
     rest = next;
   }
+  // An app wraps the screen (a #root, a layout, a router outlet), so an element's path from <body> is longer than in the
+  // design. Elements with no id, name or text (lists, list items, landmarks) have only their place to go by: the same
+  // role where one path ends with the other is the same element.
+  {
+    const tail = (a, b) => a === b || a.endsWith(`>${b}`) || b.endsWith(`>${a}`);
+    const next = [];
+    for (const d of rest) {
+      const i = d.role && d.path ? impl.find((x) => !used.has(x) && x.role === d.role && x.path && tail(x.path, d.path)) : undefined;
+      if (i) take(d, i, 'role-path');
+      else next.push(d);
+    }
+    rest = next;
+  }
   // DSGN-288: native, no id and a different text (a changed label, a wrong translation): the same kind of text element
   // at about the same place on screen is the same element, so the change is reported as copy, not as missing.
   if (opts.native) {

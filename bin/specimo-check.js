@@ -20,6 +20,7 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --base-url <url>     Where your app runs (or check.baseURL in .specimo.json)
   --screen <key>       Check only this screen (repeatable). Default: every approved screen with a route
   --viewport <name>    desktop | tablet | mobile (repeatable; default from .specimo.json or desktop)
+  --hide <selector>    Leave these elements out on both sides, e.g. a cookie banner (repeatable; or check.hide)
   --theme <name>       light | dark (repeatable; default light)
   --version <v>        approved (default) | latest — compare with drafts under review
   --locale <code>      Check in this locale too (repeatable; or check.locales: ["de"] / "all" from Strings)
@@ -42,11 +43,25 @@ Exit codes: 0 no blocking findings · 1 blocking findings · 2 the check could n
 
 // `specimo-check import screens` (DSGN-250, E13): capture routes of a running web app and import them as screens.
 if (process.argv[2] === 'import') {
-  const { values: io, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { 'base-url': { type: 'string' }, route: { type: 'string', multiple: true }, component: { type: 'string', multiple: true }, platform: { type: 'string' }, native: { type: 'string' }, snapshots: { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string' }, 'storage-state': { type: 'string' }, 'allow-status': { type: 'string', multiple: true }, hide: { type: 'string', multiple: true }, 'components-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, source: { type: 'string' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
-  const usage = 'Usage: specimo import screens --base-url http://localhost:3000 --route / --route /events[=key] [--viewport desktop|mobile|1280x800] [--storage-state auth.json] [--allow-status 404] [--hide .cookie-banner] [--dry-run]\n  Captures each route in a headless browser as the app renders it — its own CSS and DOM, fonts and images uploaded once — and imports it as a draft screen.\n  --hide <selector> leaves elements out (cookie banners, chat widgets); --platform react-native rebuilds React Native web screens for native export instead.\n';
+  const { values: io, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { 'base-url': { type: 'string' }, route: { type: 'string', multiple: true }, component: { type: 'string', multiple: true }, platform: { type: 'string' }, native: { type: 'string' }, snapshots: { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string' }, 'storage-state': { type: 'string' }, 'allow-status': { type: 'string', multiple: true }, hide: { type: 'string', multiple: true }, 'components-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, reference: { type: 'string' }, source: { type: 'string' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  const usage = 'Usage: specimo import screens --base-url http://localhost:3000 --route / --route /events[=key] [--viewport desktop|mobile|1280x800] [--storage-state auth.json] [--allow-status 404] [--hide .cookie-banner] [--dry-run] [--reference <dir>]\n  Captures each route in a headless browser as the app renders it — its own CSS and DOM, fonts and images uploaded once — and imports it as a draft screen.\n  --hide <selector> leaves elements out (cookie banners, chat widgets); --platform react-native rebuilds React Native web screens for native export instead.\n  --reference <dir> sends nothing to Specimo: it writes a full-page picture and the measured values of every element (<key>.<width>.png and .json), for rebuilding the screen by hand with the design system.\n';
   if (io.help || !['screens', 'components', 'mappings'].includes(positionals[0])) { process.stdout.write(usage + 'Or: specimo import components --base-url <url> --route /styleguide --component button=.btn --component card=.card\n  Each matching element becomes a variant (named by data-specimo-variant or a modifier class like btn--primary); elements marked data-specimo-component are found automatically.\nOr: specimo import mappings [--components-file specimo.components.json] [--dry-run]\n  Proposes where each component lives in your code (the "code" section of the file); a person approves them in Specimo.\n  --components-file <path> (default ./specimo.components.json) also tells screen and component imports which component an element is:\n  "ids": { "login-submit": "button:primary", "*-card": "card" }. Apps can write it into the id instead: id@component:variant.\n'); process.exit(io.help ? 0 : 2); }
   const kind = positionals[0];
   const fail = (m) => { fs.writeSync(2, `specimo import: ${m}\n`); process.exit(2); };
+  // DSGN-318: the reference for a screen an agent rebuilds by hand. Local files only, so it needs no token.
+  if (kind === 'screens' && io.reference && !io.native) {
+    if (!io['base-url']) fail('where does your app run? Pass --base-url http://localhost:3000.');
+    const { captureReference, parseRouteArg } = await import('../src/capture.js');
+    const routes = (io.route ?? []).map((x) => { const { route, key } = parseRouteArg(x); return { route, ...(key ? { key } : {}) }; });
+    if (!routes.length) fail('pass at least one --route (e.g. --route / --route /events).');
+    const vp = io.viewport === 'mobile' ? { width: 390, height: 844 } : /^\d+x\d+$/.test(io.viewport ?? '') ? { width: +io.viewport.split('x')[0], height: +io.viewport.split('x')[1] } : { width: 1280, height: 800 };
+    let r;
+    try { r = await captureReference({ baseURL: io['base-url'], routes, dir: io.reference, viewport: vp, storageState: io['storage-state'], hide: io.hide ?? [], allowStatus: (io['allow-status'] ?? []).map(Number).filter((n) => n >= 400 && n < 600), log: io.json ? undefined : (s) => fs.writeSync(1, s + '\n') }); }
+    catch (e) { fail(e.message.split('\n')[0]); }
+    const out = io.json ? JSON.stringify(r, null, 2) : `Reference for ${r.files.length} screen${r.files.length === 1 ? '' : 's'} at ${vp.width} px in ${io.reference}. Nothing was sent to Specimo.`;
+    process.stdout.write(out + '\n', () => process.exit(r.files.length && !r.problems.length ? 0 : 1));
+    await new Promise(() => {});
+  }
   const cfgF = (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { const f = path.join(d, '.specimo.json'); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } })();
   const c = cfgF ? JSON.parse(fs.readFileSync(cfgF, 'utf8')) : {};
   const api = (io.api || process.env.SPECIMO_API || c.api || DEFAULT_API).replace(/\/+$/, '');
@@ -179,7 +194,7 @@ if (process.argv[2] === 'lint') {
 const { values: opt } = parseArgs({
   allowPositionals: true,
   options: {
-    'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
+    'base-url': { type: 'string' }, screen: { type: 'string', multiple: true }, viewport: { type: 'string', multiple: true }, hide: { type: 'string', multiple: true }, theme: { type: 'string', multiple: true },
     version: { type: 'string' }, affected: { type: 'boolean' }, base: { type: 'string' }, all: { type: 'boolean' }, native: { type: 'string' }, snapshots: { type: 'string' }, locale: { type: 'string', multiple: true }, workers: { type: 'string' }, shard: { type: 'string' }, 'shard-group': { type: 'string' }, 'bundle-cache': { type: 'string' }, out: { type: 'string' }, 'no-upload': { type: 'boolean' }, json: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' },
     help: { type: 'boolean', short: 'h' }, 'show-version': { type: 'boolean', short: 'v' },
   },
@@ -244,6 +259,7 @@ const report = await runCheck({
   localePath: check.localePath,
   bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,
+  hide: opt.hide ?? check.hide,
   themes: opt.theme ?? check.themes,
   checks: check.checks,
   screenConfig,

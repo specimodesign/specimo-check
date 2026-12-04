@@ -45,6 +45,17 @@ export function readNativeSnapshots(dir, platform) {
   return { snapshots: out, errors };
 }
 
+/**
+ * A native capture is one screenful; the design may scroll on for pages. Only what starts on that first screen can be
+ * compared: the rest is counted, so the report can say how much was not looked at, and nothing below the fold is
+ * called missing.
+ * @param {{ elements: any[] }} design the design's snapshot @param {number} height the capture's height in design px
+ */
+export function firstScreenful(design, height) {
+  const on = design.elements.filter((e) => !e.rect || e.rect.y < height);
+  return { snap: { ...design, elements: on }, below: design.elements.filter((e) => e.visible !== false).length - on.filter((e) => e.visible !== false).length };
+}
+
 /** The native snapshot in the shape collectInPage gives for a web page, so compareSnapshots can pair and compare. */
 export function toEngineSnapshot(s) {
   return {

@@ -170,6 +170,34 @@ export function captureInPage(opts = {}) {
     return node;
   };
 
+  /**
+   * A component is what it is, not where it stood: its place on the page (position, offsets, margins, flex placement)
+   * belongs to the screen that used it. And a size is kept only when the app set one: the element is asked for its
+   * natural size, and a width or height that does not change is the browser's layout, not a style.
+   */
+  const standAlone = (el, node) => {
+    const s = node.style ?? {};
+    for (const p of ['position', 'top', 'right', 'bottom', 'left', 'z-index', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'align-self', 'flex-grow', 'flex-shrink', 'flex-basis']) delete s[p];
+    const before = el.getBoundingClientRect();
+    const natural = (prop) => {
+      const prev = el.style.getPropertyValue(prop), priority = el.style.getPropertyPriority(prop);
+      el.style.setProperty(prop, 'auto', 'important');
+      const r = el.getBoundingClientRect();
+      if (prev) el.style.setProperty(prop, prev, priority); else el.style.removeProperty(prop);
+      return prop === 'width' ? r.width : r.height;
+    };
+    if (s.width !== undefined) {
+      if (Math.abs(natural('width') - before.width) < 1) delete s.width;
+      else {
+        const parent = el.parentElement, pcs = parent ? getComputedStyle(parent) : null;
+        const inner = parent ? parent.clientWidth - parseFloat(pcs.paddingLeft) - parseFloat(pcs.paddingRight) : NaN;
+        s.width = Math.abs(inner - before.width) <= 1 ? '100%' : `${Math.round(before.width)}px`;
+      }
+    }
+    if (s.height !== undefined && Math.abs(natural('height') - before.height) < 1) delete s.height;
+    if (Object.keys(s).length) node.style = s; else delete node.style;
+  };
+
   try {
     if (opts.components) {
       // Component mode: each matching element is a variant candidate, captured as if it stood alone.
@@ -187,6 +215,7 @@ export function captureInPage(opts = {}) {
           const node = walk(el, null);
           if (!node) continue;
           delete node.component;
+          standAlone(el, node);
           const variant = el.getAttribute('data-specimo-variant') || [...el.classList].map((c) => c.split('--')[1]).find(Boolean) || null;
           found.push({ key, variant, node });
         }
@@ -311,6 +340,52 @@ export function parseRouteArg(arg) {
 
 /** The route a screen keeps: path and query (the same page for two roles is two routes), never the #fragment. */
 export const routeOf = (route) => route.split('#')[0] || '/';
+
+/**
+ * DSGN-318: what an agent needs to rebuild a screen by hand — a full-page picture and the values the browser measured
+ * (every element's box and computed styles) — written to a folder. Nothing is sent to Specimo.
+ * @param {{ baseURL: string, routes: { route: string, key?: string }[], dir: string, viewport?: { width: number, height: number },
+ *   storageState?: string, hide?: string[], allowStatus?: number[], chromium?: any, log?: (s: string) => void }} o
+ */
+export async function captureReference(o) {
+  const log = o.log ?? (() => {});
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const chromium = o.chromium ?? (await import('playwright-core')).chromium;
+  const viewport = o.viewport ?? { width: 1280, height: 800 };
+  const hidden = (o.hide ?? []).filter((x) => typeof x === 'string' && x.trim() && !/[{}<>]/.test(x));
+  fs.mkdirSync(o.dir, { recursive: true });
+  const browser = await chromium.launch();
+  const files = [];
+  const problems = [];
+  try {
+    const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, reducedMotion: 'reduce', ...(o.storageState ? { storageState: o.storageState } : {}) });
+    const page = await ctx.newPage();
+    for (const r of o.routes) {
+      try {
+        const res = await page.goto(new URL(r.route, o.baseURL).href, { waitUntil: 'load', timeout: 45_000 });
+        await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
+        if (res && res.status() >= 400 && !(o.allowStatus ?? []).includes(res.status())) throw new Error(`HTTP ${res.status()} (pass --allow-status ${res.status()} to capture it anyway)`);
+        if (hidden.length) await page.addStyleTag({ content: `${hidden.join(',')}{display:none!important}` });
+        await page.evaluate(() => document.fonts?.ready);
+        // Images stay out of the file: the picture shows them, and their size and source are on the element.
+        const c = await page.evaluate(captureInPage, { maxImageBytes: 0, imageBudget: 0 });
+        const key = r.key ?? keyForRoute(r.route);
+        const base = path.join(o.dir, `${key}.${viewport.width}`);
+        await page.screenshot({ path: `${base}.png`, fullPage: true });
+        fs.writeFileSync(`${base}.json`, JSON.stringify({ route: routeOf(r.route), key, title: c.title, width: c.width, height: c.height, truncated: c.truncated, fonts: (c.fontFaces ?? []).map((f) => ({ family: f.family, weight: f.weight, style: f.style, url: f.url })), root: c.root }, null, 1));
+        files.push({ key, route: r.route, image: `${base}.png`, values: `${base}.json`, height: c.height });
+        log(`  ${r.route} → ${base}.png, ${base}.json (${c.width} x ${c.height})`);
+      } catch (e) {
+        problems.push({ route: r.route, error: e.message.split('\n')[0] });
+        log(`  ✗ ${r.route}: ${e.message.split('\n')[0]}`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  return { files, problems };
+}
 
 /**
  * Captures each route of a running app and imports the screens.

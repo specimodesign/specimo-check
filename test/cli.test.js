@@ -667,3 +667,17 @@ test('native snapshot mapping: switch is a checkbox, labels name elements, dupli
   assert.equal(e[1].name, 'Email');
   assert.deepEqual([e[2].role, e[2].name, e[2].text], [null, 'Hello', 'Hello']);
 });
+
+test('--hide leaves an overlay out of the comparison (a cookie banner the capture left out)', async () => {
+  appHtml = DESIGN.replace('</main>', '</main><div id="cookie-banner" style="position:fixed;left:0;right:0;bottom:0;padding:24px;background:#222;color:#fff"><p>We use cookies</p><button>Accept</button></div>');
+  let r = await run(['--base-url', appUrl, '--screen', 'checkout', '--no-upload', '--json']);
+  const before = JSON.parse(r.out).results.find((x) => x.category === 'visual');
+  assert.ok(before.mismatchRatio > 0, 'the banner is a difference when it is not hidden');
+  r = await run(['--base-url', appUrl, '--screen', 'checkout', '--no-upload', '--json', '--hide', '#cookie-banner']);
+  const after = JSON.parse(r.out).results.find((x) => x.category === 'visual');
+  assert.equal(after.mismatchRatio, 0);
+  assert.deepEqual(after.findings, []);
+  // The same from .specimo.json, so CI does not need the flag.
+  r = await run(['--base-url', appUrl, '--screen', 'checkout', '--no-upload', '--json'], { config: { check: { hide: ['#cookie-banner'] } } });
+  assert.equal(JSON.parse(r.out).results.find((x) => x.category === 'visual').mismatchRatio, 0);
+});

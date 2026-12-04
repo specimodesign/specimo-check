@@ -152,3 +152,44 @@ test('DSGN-288: native, a changed label without an id pairs by position and is a
   const far = compareSnapshots({ design, impl: { elements: [el('Nie wylogowywuj', 700), el('Sign in', 452, 'button')] }, native: true, copy: 'static', onlyKnownStyles: true });
   assert.ok(far.findings.some((f) => f.property === 'presence'));
 });
+
+test('an app that wraps the screen (a root element, a layout) still pairs unnamed elements such as lists', async () => {
+  const body = '<main><section><ul style="list-style:none;padding:0"><li><span>Up to 3 events</span></li><li><span>50 guests</span></li></ul></section><section><ul><li><b>Team</b> seats</li></ul></section></main>';
+  const a = await snap(`<style>body{margin:0;font:16px/24px Arial}</style>${body}`);
+  const b = await snap(`<style>body{margin:0;font:16px/24px Arial}</style><div id="root"><div data-screen="plans">${body}</div></div>`);
+  const r = compareSnapshots({ design: a.s, impl: b.s, bundleTokens: TOKENS });
+  assert.deepEqual(r.findings.filter((f) => f.property === 'presence').map((f) => f.element), []);
+  // A list that really is gone is still reported.
+  const gone = await snap(`<style>body{margin:0;font:16px/24px Arial}</style><div id="root"><main><section><ul style="list-style:none;padding:0"><li><span>Up to 3 events</span></li><li><span>50 guests</span></li></ul></section><section></section></main></div>`);
+  const g = compareSnapshots({ design: a.s, impl: gone.s, bundleTokens: TOKENS });
+  assert.ok(g.findings.some((f) => f.property === 'presence' && f.element.startsWith('list')), JSON.stringify(g.findings.map((f) => f.message)));
+});
+
+test('native: only the first screenful of a longer design is compared, and the rest is counted', async () => {
+  const { firstScreenful } = await import('../src/native.js');
+  const el = (id, y, h = 20) => ({ id, tag: 'p', role: null, name: '', text: id, path: 'main>p', visible: true, rect: { x: 0, y, w: 100, h }, styles: {} });
+  const design = { elements: [el('top', 10), el('edge', 790, 40), el('below', 900), el('far', 2400)], tokens: {}, page: { width: 411, height: 2600 } };
+  const r = firstScreenful(design, 838);
+  assert.deepEqual(r.snap.elements.map((e) => e.id), ['top', 'edge'], 'an element that starts on the screen stays');
+  assert.equal(r.below, 2);
+  assert.equal(firstScreenful({ ...design, elements: design.elements.slice(0, 2) }, 838).below, 0);
+});
+
+test('component capture: the root keeps what the component is, not where it stood on the page', async () => {
+  const { captureInPage } = await import('../src/capture.js');
+  const page = await ctx.newPage();
+  await page.setContent(`<style>body{margin:0;font:16px/24px Arial}.box{width:349px;position:relative;padding:8px}
+    button{border:0;background:#f25f5c;color:#fff;border-radius:999px;padding:8px 16px}
+    .full{width:100%;height:40px}.fixed{width:120px}.eye{position:absolute;top:24px;right:6px;margin-left:12px}</style>
+    <div class="box"><button class="full">Sign in</button><button class="auto">Filters</button><button class="fixed">Pay</button><button class="eye" aria-label="Show">o</button></div>`);
+  const r = await page.evaluate(captureInPage, { components: { button: 'button' } });
+  await page.close();
+  const [full, auto, fixed, eye] = r.components.map((c) => c.node.style);
+  assert.equal(full.width, '100%', 'a button told to fill its container fills any container');
+  assert.equal(full.height, '40px', 'a height the app set is kept');
+  assert.equal(auto.width, undefined, 'a button sized by its label has no width');
+  assert.equal(auto.height, undefined, 'and no height');
+  assert.equal(fixed.width, '120px');
+  for (const p of ['position', 'top', 'right', 'bottom', 'left', 'margin-left']) assert.equal(eye[p], undefined, `${p} is where it stood, not what it is`);
+  assert.equal(eye.width, undefined);
+});

@@ -14,7 +14,7 @@ import { selectAffected } from './affected.js';
 import { buildImportGraph } from './graph.js';
 import { nativeA11yFindings } from './native-a11y.js';
 import { estimateFontSize, prepareNativeElements, samplePalettesInPage } from './native-import.js';
-import { readNativeSnapshots, toEngineSnapshot, dominantColorsInPage } from './native.js';
+import { readNativeSnapshots, toEngineSnapshot, dominantColorsInPage, firstScreenful } from './native.js';
 import { deltaE } from './compare.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
@@ -298,7 +298,9 @@ export async function runCheck(o) {
             continue;
           }
           (testedStates[s.key] ??= new Set()).add(scenario.state);
-          const cmp = compareSnapshots({ design: design.snap, impl: toEngineSnapshot(snap), bundleTokens: bundle.tokens, tolerances: { sizePx: 4, sizeRatio: 0.06, ...(cks.parity.tolerances ?? {}) }, onlyKnownStyles: true, native: true, copy: cks.copy.severity === 'off' ? false : 'static', components: cks.components.severity !== 'off' });
+          // One screenful was captured: compare that much of the design, and say what was left out (below).
+          const screenful = firstScreenful(design.snap, vh);
+          const cmp = compareSnapshots({ design: screenful.snap, impl: toEngineSnapshot(snap), bundleTokens: bundle.tokens, tolerances: { sizePx: 4, sizeRatio: 0.06, ...(cks.parity.tolerances ?? {}) }, onlyKnownStyles: true, native: true, copy: cks.copy.severity === 'off' ? false : 'static', components: cks.components.severity !== 'off' });
           const visualFindings = cmp.findings.filter((f) => f.property !== 'specimo-id' && !f.category);
           let px = null;
           // Native snapshots carry no CSS: compare each control's dominant background colour in the two images instead.
@@ -318,7 +320,7 @@ export async function runCheck(o) {
             }
           }
           if (snap.png) {
-            px = await pixelCompare(ctx, design.png, snap.png, { tolerance: cks.parity.pixelTolerance });
+            px = await pixelCompare(ctx, design.png, snap.png, { tolerance: cks.parity.pixelTolerance, maxHeight: vh });
             // Native text renders with the platform's font engine, so pixels never match the web render exactly: the diff is
             // evidence (images attached), a finding only when the team sets checks.parity.nativeMaxDiffRatio.
             const nMax = cks.parity.nativeMaxDiffRatio;
@@ -355,6 +357,7 @@ export async function runCheck(o) {
             if (px) images.set(results.length - 1, { expected: design.png, actual: snap.png, diff: px.diff });
           }
           const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
+          if (screenful.below > 0 && cks.coverage.severity !== 'off') idHints.push({ id: `${s.key}|below-the-fold`, element: 'screen', property: 'below-the-fold', expected: 'checked', actual: 'not captured', severity: 'info', message: `${screenful.below} element(s) of the design are below the first screen and were not checked: the capture is one screenful. Capture the scrolled part as its own state to check it.` });
           if (idHints.length && cks.coverage.severity !== 'off') results.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: 'info', findings: idHints.map((f) => ({ ...f, severity: 'info', message: f.message.replace('add data-specimo-id', 'add accessibilityIdentifier / testTag') })).slice(0, 200) });
         } finally {
           await ctx.close().catch(() => undefined);
@@ -459,7 +462,10 @@ export async function runCheck(o) {
       const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: locale ?? 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light', ...(locale ? { extraHTTPHeaders: { 'accept-language': locale } } : {}) });
       try {
         const capture = async (page, holding) => {
-          await page.addStyleTag({ content: FREEZE_CSS }).catch(() => undefined);
+          // Overlays that are not part of the screen (cookie banners, chat widgets) are taken out of both sides, the
+          // same way `specimo import screens --hide` leaves them out of the capture.
+          const hidden = (o.hide ?? []).filter((x) => typeof x === 'string' && x.trim() && !/[{}<>]/.test(x));
+          await page.addStyleTag({ content: `${FREEZE_CSS}${hidden.map((x) => `${x}{display:none!important}`).join('')}` }).catch(() => undefined);
           // A held request (loading state) never lets the network go idle; don't wait for it.
           await settle(page, holding ? 500 : readyTimeout);
           const snap = await page.evaluate(collectInPage, { tokenVars });
