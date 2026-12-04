@@ -1,0 +1,282 @@
+{
+  "format": 2,
+  "platform": "android",
+  "screen": "event-compose",
+  "state": "default",
+  "theme": "light",
+  "width": 393,
+  "height": 800,
+  "image": "event-compose.default.light.android.png",
+  "elements": [
+    {
+      "role": null,
+      "label": "",
+      "frame": [
+        24,
+        40,
+        345,
+        147.5
+      ],
+      "id": "event-card"
+    },
+    {
+      "role": "text",
+      "label": "Jazz night",
+      "frame": [
+        40,
+        56,
+        103,
+        26
+      ],
+      "text": "Jazz night"
+    },
+    {
+      "role": "text",
+      "label": "Piec Art, 20:00",
+      "frame": [
+        40,
+        94,
+        97,
+        17.5
+      ],
+      "text": "Piec Art, 20:00"
+    },
+    {
+      "role": "button",
+      "label": "Buy ticket",
+      "frame": [
+        240,
+        125.5,
+        113,
+        44
+      ],
+      "id": "buy@button:primary"
+    },
+    {
+      "role": "text",
+      "label": "From 40 zł",
+      "frame": [
+        40,
+        139,
+        70.5,
+        17.5
+      ],
+      "text": "From 40 zł"
+    },
+    {
+      "role": "text",
+      "label": "Buy ticket",
+      "frame": [
+        260,
+        137.5,
+        73,
+        20
+      ],
+      "text": "Buy ticket"
+    }
+  ],
+  "tree": {
+    "type": "view",
+    "frame": [
+      0,
+      0,
+      393,
+      800
+    ],
+    "component": {
+      "name": "ComposeScreen",
+      "props": {}
+    },
+    "layout": {
+      "direction": "column",
+      "gap": 0,
+      "padding": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "justify": "start",
+      "align": "start"
+    },
+    "style": {
+      "background": "#FFFFFF"
+    },
+    "size": {
+      "width": "fill",
+      "height": "fill"
+    },
+    "children": [
+      {
+        "type": "view",
+        "id": "event-card",
+        "frame": [
+          40,
+          56,
+          393,
+          187.5
+        ],
+        "component": {
+          "name": "ComposeCard",
+          "props": {}
+        },
+        "layout": {
+          "direction": "column",
+          "gap": 12,
+          "padding": [
+            15,
+            15,
+            15,
+            15
+          ],
+          "justify": "start",
+          "align": "start"
+        },
+        "style": {
+          "radius": 12,
+          "background": "#F4F1EA",
+          "borderWidth": 1,
+          "borderColor": "#D9D4C7"
+        },
+        "size": {
+          "width": "fill"
+        },
+        "margin": [
+          40,
+          24,
+          0,
+          24
+        ],
+        "children": [
+          {
+            "type": "text",
+            "text": "Jazz night",
+            "frame": [
+              40,
+              56,
+              103,
+              26
+            ],
+            "font": {
+              "size": 22,
+              "weight": 700,
+              "color": "#1B1B1F"
+            }
+          },
+          {
+            "type": "text",
+            "text": "Piec Art, 20:00",
+            "frame": [
+              40,
+              94,
+              97,
+              17.5
+            ],
+            "font": {
+              "size": 15,
+              "weight": 400,
+              "color": "#5B5B66"
+            }
+          },
+          {
+            "type": "view",
+            "frame": [
+              40,
+              123.5,
+              313,
+              48
+            ],
+            "layout": {
+              "direction": "row",
+              "gap": 0,
+              "padding": [
+                0,
+                0,
+                0,
+                0
+              ],
+              "justify": "space-between",
+              "align": "center"
+            },
+            "size": {
+              "width": "fill"
+            },
+            "children": [
+              {
+                "type": "text",
+                "text": "From 40 zł",
+                "frame": [
+                  40,
+                  139,
+                  70.5,
+                  17.5
+                ],
+                "font": {
+                  "size": 15,
+                  "weight": 400,
+                  "color": "#000000"
+                }
+              },
+              {
+                "type": "button",
+                "id": "buy@button:primary",
+                "frame": [
+                  240,
+                  125.5,
+                  113,
+                  48
+                ],
+                "component": {
+                  "name": "PrimaryButton",
+                  "props": {}
+                },
+                "layout": {
+                  "direction": "row",
+                  "gap": 0,
+                  "padding": [
+                    12,
+                    20,
+                    12,
+                    20
+                  ],
+                  "justify": "center",
+                  "align": "center"
+                },
+                "style": {
+                  "background": "#3355FF",
+                  "radius": 8
+                },
+                "margin": [
+                  2,
+                  0,
+                  2,
+                  0
+                ],
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "Buy ticket",
+                    "frame": [
+                      260,
+                      137.5,
+                      73,
+                      20
+                    ],
+                    "font": {
+                      "size": 16,
+                      "weight": 600,
+                      "lineHeight": 20,
+                      "letterSpacing": 0.1,
+                      "family": "sans-serif",
+                      "color": "#FFFFFF"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

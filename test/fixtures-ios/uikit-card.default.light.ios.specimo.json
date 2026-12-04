@@ -1,0 +1,238 @@
+{
+  "elements" : [
+    {
+      "frame" : [
+        24,
+        40,
+        354,
+        143.66666666666666
+      ],
+      "id" : "event-card",
+      "label" : "",
+      "role" : null,
+      "text" : ""
+    },
+    {
+      "frame" : [
+        40,
+        56,
+        322,
+        26.333333333333343
+      ],
+      "label" : "Jazz night",
+      "role" : "text",
+      "text" : "Jazz night"
+    },
+    {
+      "frame" : [
+        40,
+        94.333333333333343,
+        322,
+        18
+      ],
+      "label" : "Piec Art, 20:00",
+      "role" : "text",
+      "text" : "Piec Art, 20:00"
+    },
+    {
+      "frame" : [
+        246.33333333333334,
+        124.33333333333334,
+        115.66666666666666,
+        43.333333333333343
+      ],
+      "id" : "buy@button:primary",
+      "label" : "Buy ticket",
+      "role" : "button"
+    },
+    {
+      "frame" : [
+        266.33333333333337,
+        136.33333333333334,
+        75.666666666666686,
+        19.333333333333343
+      ],
+      "label" : "Buy ticket",
+      "role" : "text",
+      "text" : "Buy ticket"
+    },
+    {
+      "frame" : [
+        40,
+        137,
+        74.333333333333329,
+        18
+      ],
+      "label" : "From 40 zł",
+      "role" : "text",
+      "text" : "From 40 zł"
+    }
+  ],
+  "format" : 2,
+  "height" : 778,
+  "image" : "uikit-card.default.light.ios.png",
+  "platform" : "ios",
+  "screen" : "uikit-card",
+  "state" : "default",
+  "theme" : "light",
+  "tree" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "font" : {
+              "color" : "#1B1B1F",
+              "size" : 22,
+              "weight" : 700
+            },
+            "frame" : [
+              40,
+              56,
+              322,
+              26.329999999999998
+            ],
+            "text" : "Jazz night",
+            "type" : "text"
+          },
+          {
+            "font" : {
+              "color" : "#5B5B66",
+              "size" : 15,
+              "weight" : 400
+            },
+            "frame" : [
+              40,
+              94.329999999999998,
+              322,
+              18
+            ],
+            "text" : "Piec Art, 20:00",
+            "type" : "text"
+          },
+          {
+            "children" : [
+              {
+                "font" : {
+                  "color" : "#000000",
+                  "size" : 15,
+                  "weight" : 400
+                },
+                "frame" : [
+                  40,
+                  137,
+                  74.329999999999998,
+                  18
+                ],
+                "text" : "From 40 zł",
+                "type" : "text"
+              },
+              {
+                "font" : {
+                  "color" : "#FFFFFF",
+                  "size" : 16,
+                  "weight" : 600
+                },
+                "frame" : [
+                  246.33000000000001,
+                  124.33,
+                  115.67,
+                  43.329999999999998
+                ],
+                "id" : "buy@button:primary",
+                "layout" : {
+                  "padding" : [
+                    12,
+                    20,
+                    12,
+                    20
+                  ]
+                },
+                "style" : {
+                  "background" : "#3355FF",
+                  "radius" : 8
+                },
+                "text" : "Buy ticket",
+                "type" : "button"
+              }
+            ],
+            "frame" : [
+              40,
+              124.33,
+              322,
+              43.329999999999998
+            ],
+            "layout" : {
+              "align" : "center",
+              "direction" : "row",
+              "gap" : 0,
+              "justify" : "space-between",
+              "padding" : [
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            "type" : "view"
+          }
+        ],
+        "frame" : [
+          24,
+          40,
+          354,
+          143.66999999999999
+        ],
+        "id" : "event-card",
+        "layout" : {
+          "align" : "stretch",
+          "direction" : "column",
+          "gap" : 12,
+          "justify" : "start",
+          "padding" : [
+            15,
+            15,
+            15,
+            15
+          ]
+        },
+        "style" : {
+          "background" : "#F4F1EA",
+          "borderColor" : "#D9D4C7",
+          "borderWidth" : 1,
+          "radius" : 12
+        },
+        "type" : "view"
+      }
+    ],
+    "frame" : [
+      0,
+      0,
+      402,
+      778
+    ],
+    "inferred" : [
+      "layout"
+    ],
+    "layout" : {
+      "align" : "stretch",
+      "direction" : "column",
+      "gap" : 0,
+      "justify" : "start",
+      "padding" : [
+        40,
+        24,
+        0,
+        24
+      ]
+    },
+    "size" : {
+      "height" : "fill",
+      "width" : "fill"
+    },
+    "style" : {
+      "background" : "#FFFFFF"
+    },
+    "type" : "view"
+  },
+  "width" : 402
+}

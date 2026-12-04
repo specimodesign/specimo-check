@@ -1,0 +1,117 @@
+{
+  "type": "view",
+  "layout": {
+    "direction": "column",
+    "gap": 0,
+    "padding": [
+      40,
+      24,
+      0,
+      24
+    ],
+    "justify": "start",
+    "align": "stretch"
+  },
+  "style": {
+    "background": "#FFFFFF"
+  },
+  "size": {
+    "width": "fill",
+    "height": "fill"
+  },
+  "inferred": [
+    "layout"
+  ],
+  "children": [
+    {
+      "type": "view",
+      "id": "event-card",
+      "layout": {
+        "direction": "column",
+        "gap": 12,
+        "padding": [
+          15,
+          15,
+          15,
+          15
+        ],
+        "justify": "start",
+        "align": "stretch"
+      },
+      "style": {
+        "background": "#F4F1EA",
+        "radius": 12,
+        "borderWidth": 1,
+        "borderColor": "#D9D4C7"
+      },
+      "children": [
+        {
+          "type": "text",
+          "text": "Jazz night",
+          "font": {
+            "size": 22,
+            "weight": 700,
+            "color": "#1B1B1F"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Piec Art, 20:00",
+          "font": {
+            "size": 15,
+            "weight": 400,
+            "color": "#5B5B66"
+          }
+        },
+        {
+          "type": "view",
+          "layout": {
+            "direction": "row",
+            "gap": 0,
+            "padding": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "justify": "space-between",
+            "align": "center"
+          },
+          "children": [
+            {
+              "type": "text",
+              "text": "From 40 zł",
+              "font": {
+                "size": 15,
+                "weight": 400,
+                "color": "#000000"
+              }
+            },
+            {
+              "type": "button",
+              "id": "buy@button:primary",
+              "text": "Buy ticket",
+              "layout": {
+                "padding": [
+                  12,
+                  20,
+                  12,
+                  20
+                ]
+              },
+              "style": {
+                "background": "#3355FF",
+                "radius": 8
+              },
+              "font": {
+                "size": 16,
+                "weight": 600,
+                "color": "#FFFFFF"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

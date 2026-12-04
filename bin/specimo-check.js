@@ -130,6 +130,24 @@ if (process.argv[2] === 'import') {
   await new Promise(() => {});
 }
 
+// `specimo-check lint screen <key> | --html file [--css file]` (DSGN-318): which platforms a screen exports to exactly.
+if (process.argv[2] === 'lint' && process.argv[3] === 'screen') {
+  const { values: lo, positionals } = parseArgs({ args: process.argv.slice(4), allowPositionals: true, options: { json: { type: 'boolean' }, version: { type: 'string' }, html: { type: 'string' }, css: { type: 'string' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  if (lo.help) { process.stdout.write('Usage: specimo lint screen <key> [--version n|latest|approved] [--json]\n       specimo lint screen --html file [--css file] [--json]\n  Checks a screen against the portable profile: which of web, React Native, iOS and Android it exports to exactly,\n  and what is in the way. Saves nothing. Exit 1 when a finding hits a platform the project ships on.\n'); process.exit(0); }
+  const cfgF = (() => { for (let d = process.cwd(); ; d = path.dirname(d)) { const f = path.join(d, '.specimo.json'); if (fs.existsSync(f)) return f; if (path.dirname(d) === d) return null; } })();
+  const c = cfgF ? JSON.parse(fs.readFileSync(cfgF, 'utf8')) : {};
+  const api = (lo.api || process.env.SPECIMO_API || c.api || DEFAULT_API).replace(/\/+$/, '');
+  const tok = lo.token || process.env.SPECIMO_TOKEN || (() => { try { return JSON.parse(fs.readFileSync(CRED_FILE, 'utf8'))?.[api]?.token; } catch { return null; } })();
+  const fail = (m) => { fs.writeSync(2, `specimo lint: ${m}\n`); process.exit(2); };
+  if (!tok) fail('no token. Set SPECIMO_TOKEN or run `specimo login`.');
+  if (!positionals[0] && !lo.html) fail('give a screen key, or --html <file> (with --css <file>).');
+  const { lintScreen, lintScreenLines, lintScreenExit } = await import('../src/lint-screen.js');
+  let r;
+  try { r = await lintScreen({ api, token: tok, userAgent: `specimo-check/${VERSION}`, screen: positionals[0], version: lo.version, html: lo.html, css: lo.css }); } catch (e) { fail(e.message); }
+  process.stdout.write((lo.json ? JSON.stringify(r, null, 2) : lintScreenLines(r).join('\n')) + '\n', () => process.exit(lintScreenExit(r)));
+  await new Promise(() => {});
+}
+
 // `specimo-check lint [tokens] [paths…]` (DSGN-196): hard-coded values that should be design tokens. No browser needed.
 if (process.argv[2] === 'lint') {
   const { values: lo, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { json: { type: 'boolean' }, warn: { type: 'boolean' }, token: { type: 'string' }, api: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });

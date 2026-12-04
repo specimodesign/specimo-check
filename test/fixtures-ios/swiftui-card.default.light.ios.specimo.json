@@ -1,0 +1,204 @@
+{
+  "elements" : [
+    {
+      "frame" : [
+        40,
+        55.833333333333371,
+        105.33333333333331,
+        26.333333333333314
+      ],
+      "label" : "Jazz night",
+      "role" : "text",
+      "text" : "Jazz night"
+    },
+    {
+      "frame" : [
+        40,
+        94.166666666666686,
+        103,
+        18
+      ],
+      "label" : "Piec Art, 20:00",
+      "role" : "text",
+      "text" : "Piec Art, 20:00"
+    },
+    {
+      "frame" : [
+        40,
+        136.83333333333337,
+        74.333333333333329,
+        18.000000000000057
+      ],
+      "label" : "From 40 zł",
+      "role" : "text",
+      "text" : "From 40 zł"
+    },
+    {
+      "frame" : [
+        246.33333333333331,
+        124.33333333333331,
+        115.66666666666669,
+        43.333333333333371
+      ],
+      "id" : "buy@button:primary",
+      "label" : "Buy ticket",
+      "role" : "text",
+      "text" : "Buy ticket"
+    }
+  ],
+  "format" : 2,
+  "height" : 183.66666666666669,
+  "image" : "swiftui-card.default.light.ios.png",
+  "platform" : "ios",
+  "screen" : "swiftui-card",
+  "state" : "default",
+  "theme" : "light",
+  "tree" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "font" : {
+              "color" : "#1B1B1F",
+              "size" : 22,
+              "weight" : 700
+            },
+            "text" : "Jazz night",
+            "type" : "text"
+          },
+          {
+            "font" : {
+              "color" : "#5B5B66",
+              "size" : 15,
+              "weight" : 400
+            },
+            "text" : "Piec Art, 20:00",
+            "type" : "text"
+          },
+          {
+            "children" : [
+              {
+                "font" : {
+                  "color" : "#000000",
+                  "size" : 15,
+                  "weight" : 400
+                },
+                "text" : "From 40 zł",
+                "type" : "text"
+              },
+              {
+                "size" : {
+                  "grow" : 1,
+                  "width" : "fill"
+                },
+                "type" : "view"
+              },
+              {
+                "component" : {
+                  "name" : "PrimaryButton",
+                  "props" : {
+                    "title" : "Buy ticket"
+                  }
+                },
+                "font" : {
+                  "color" : "#FFFFFF",
+                  "size" : 16,
+                  "weight" : 600
+                },
+                "id" : "buy@button:primary",
+                "layout" : {
+                  "padding" : [
+                    12,
+                    20,
+                    12,
+                    20
+                  ]
+                },
+                "style" : {
+                  "background" : "#3355FF",
+                  "radius" : 8
+                },
+                "text" : "Buy ticket",
+                "type" : "text"
+              }
+            ],
+            "inferred" : [
+              "layout"
+            ],
+            "layout" : {
+              "align" : "center",
+              "direction" : "row",
+              "gap" : 8,
+              "justify" : "start",
+              "padding" : [
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            "size" : {
+              "width" : "fill"
+            },
+            "type" : "view"
+          }
+        ],
+        "component" : {
+          "name" : "SwiftUICard",
+          "props" : {
+
+          }
+        },
+        "layout" : {
+          "align" : "start",
+          "direction" : "column",
+          "gap" : 12,
+          "justify" : "start",
+          "padding" : [
+            15,
+            15,
+            15,
+            15
+          ]
+        },
+        "margin" : [
+          40,
+          24,
+          0,
+          24
+        ],
+        "size" : {
+          "width" : "fill"
+        },
+        "style" : {
+          "background" : "#F4F1EA",
+          "borderColor" : "#D9D4C7",
+          "borderWidth" : 1,
+          "radius" : 12
+        },
+        "type" : "view"
+      }
+    ],
+    "layout" : {
+      "align" : "start",
+      "direction" : "column",
+      "gap" : 0,
+      "justify" : "start",
+      "padding" : [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "size" : {
+      "height" : "fill",
+      "width" : "fill"
+    },
+    "style" : {
+      "background" : "#FFFFFF"
+    },
+    "type" : "view"
+  },
+  "width" : 402
+}

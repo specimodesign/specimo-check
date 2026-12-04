@@ -146,3 +146,61 @@ test('DSGN-317: a format 2 snapshot imports from its measured tree; a format 1 s
   assert.match(r.stdout, /login: 2 elements → layout/);
   assert.match(r.stdout, /measured in the app: 42 of 48 elements · estimated: style 3, font 2/);
 });
+
+test('Android: snapshots written by the Compose and the Views capture import from their measured trees', async () => {
+  const { cpSync } = await import('node:fs');
+  const { readNativeSnapshots } = await import('../src/native.js');
+  const cwd = project({ 'specimo.components.json': { version: 1, types: { PrimaryButton: 'button' } } });
+  cpSync(fileURLToPath(new URL('./fixtures-android', import.meta.url)), join(cwd, 'snaps'), { recursive: true });
+
+  // what shipped parity reads is there too, and valid
+  const read = readNativeSnapshots(join(cwd, 'snaps'), 'android');
+  assert.deepEqual(read.errors, []);
+  assert.deepEqual(read.snapshots.map((s) => [s.screen, s.format, !!s.tree]), [['event-compose', 2, true], ['event-views', 2, true]]);
+  for (const s of read.snapshots) assert.ok(s.elements.some((e) => e.role === 'button' && e.label === 'Buy ticket'), `${s.screen}: the button is an element`);
+
+  const r = await run(cwd, ['import', 'screens', '--native', 'android', '--snapshots', 'snaps']);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const [compose, views] = requests[0].body.screens;
+  for (const screen of [compose, views]) {
+    const card = screen.capture.root.children[0];
+    assert.equal(card.id, 'event-card');
+    assert.equal(card.style['background-color'], '#F4F1EA', `${screen.key}: the declared colour, not one sampled from the screenshot`);
+    assert.equal(card.style['border-color'], '#D9D4C7');
+    assert.deepEqual(card.inferred, []);
+    const button = card.children[2].children.at(-1);
+    assert.deepEqual([button.tag, button.id, button.component, button.variant, button.text], ['button', 'buy', 'button', 'primary', 'Buy ticket']);
+  }
+  assert.match(r.stdout, /event-compose: measured tree, 8 elements/);
+  assert.match(r.stdout, /event-views: measured tree, 8 elements/);
+});
+
+test('iOS: snapshots written by the example app (SwiftUI and UIKit) import from their measured trees', async () => {
+  const { cpSync } = await import('node:fs');
+  const { readNativeSnapshots } = await import('../src/native.js');
+  const cwd = project({ 'specimo.components.json': { version: 1, types: { PrimaryButton: 'button' } } });
+  cpSync(fileURLToPath(new URL('./fixtures-ios', import.meta.url)), join(cwd, 'snaps'), { recursive: true });
+
+  const read = readNativeSnapshots(join(cwd, 'snaps'), 'ios');
+  assert.deepEqual(read.errors, []);
+  assert.deepEqual(read.snapshots.map((s) => [s.screen, s.format, !!s.tree]), [['swiftui-card', 2, true], ['uikit-card', 2, true]]);
+  for (const s of read.snapshots) {
+    assert.ok(s.elements.some((e) => e.label === 'Buy ticket'), `${s.screen}: the button is an element`);
+    assert.ok(!s.elements.some((e) => String(e.id ?? '').startsWith('specimo-tree-')), `${s.screen}: the pieces of the tree are not elements`);
+  }
+
+  const r = await run(cwd, ['import', 'screens', '--native', 'ios', '--snapshots', 'snaps']);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  const [swiftui, uikit] = requests[0].body.screens;
+  for (const screen of [swiftui, uikit]) {
+    const card = screen.capture.root.children[0];
+    assert.equal(card.style['background-color'], '#F4F1EA', `${screen.key}: the declared colour, not one sampled from the screenshot`);
+    assert.equal(card.style['border-color'], '#D9D4C7');
+    assert.equal(card.style['border-radius'], '12px');
+    const button = card.children[2].children.at(-1);
+    assert.deepEqual([button.id, button.component, button.variant, button.text], ['buy', 'button', 'primary', 'Buy ticket']);
+    assert.equal(button.style['background-color'], '#3355FF');
+  }
+  assert.match(r.stdout, /swiftui-card: measured tree, 8 elements/);
+  assert.match(r.stdout, /uikit-card: measured tree, 7 elements/);
+});

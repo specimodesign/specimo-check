@@ -1,0 +1,145 @@
+{
+  "type": "view",
+  "layout": {
+    "direction": "column",
+    "gap": 0,
+    "padding": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "justify": "start",
+    "align": "start"
+  },
+  "style": {
+    "background": "#FFFFFF"
+  },
+  "size": {
+    "width": "fill",
+    "height": "fill"
+  },
+  "children": [
+    {
+      "type": "view",
+      "component": {
+        "name": "SwiftUICard",
+        "props": {}
+      },
+      "layout": {
+        "direction": "column",
+        "gap": 12,
+        "padding": [
+          15,
+          15,
+          15,
+          15
+        ],
+        "justify": "start",
+        "align": "start"
+      },
+      "style": {
+        "background": "#F4F1EA",
+        "radius": 12,
+        "borderWidth": 1,
+        "borderColor": "#D9D4C7"
+      },
+      "margin": [
+        40,
+        24,
+        0,
+        24
+      ],
+      "children": [
+        {
+          "type": "text",
+          "text": "Jazz night",
+          "font": {
+            "size": 22,
+            "weight": 700,
+            "color": "#1B1B1F"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Piec Art, 20:00",
+          "font": {
+            "size": 15,
+            "weight": 400,
+            "color": "#5B5B66"
+          }
+        },
+        {
+          "type": "view",
+          "layout": {
+            "direction": "row",
+            "gap": 8,
+            "padding": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "justify": "start",
+            "align": "center"
+          },
+          "inferred": [
+            "layout"
+          ],
+          "children": [
+            {
+              "type": "text",
+              "text": "From 40 zł",
+              "font": {
+                "size": 15,
+                "weight": 400,
+                "color": "#000000"
+              }
+            },
+            {
+              "type": "view",
+              "size": {
+                "width": "fill",
+                "grow": 1
+              }
+            },
+            {
+              "type": "text",
+              "id": "buy@button:primary",
+              "component": {
+                "name": "PrimaryButton",
+                "props": {
+                  "title": "Buy ticket"
+                }
+              },
+              "text": "Buy ticket",
+              "layout": {
+                "padding": [
+                  12,
+                  20,
+                  12,
+                  20
+                ]
+              },
+              "style": {
+                "background": "#3355FF",
+                "radius": 8
+              },
+              "font": {
+                "size": 16,
+                "weight": 600,
+                "color": "#FFFFFF"
+              }
+            }
+          ],
+          "size": {
+            "width": "fill"
+          }
+        }
+      ],
+      "size": {
+        "width": "fill"
+      }
+    }
+  ]
+}
