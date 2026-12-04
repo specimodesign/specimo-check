@@ -6,10 +6,13 @@
  *   { type: view|text|image|input|button|scroll, id, text, label, frame: [x, y, w, h],
  *     component: { name, props },
  *     layout: { direction: row|column, gap, padding: [t, r, b, l], justify, align, wrap },
- *     style:  { background, radius, borderWidth, borderColor, opacity },
- *     font:   { family, size, weight, lineHeight, align, color },
- *     size:   { width: fill|hug|<n>, height: fill|hug|<n>, grow },
+ *     style:  { background, radius: n | [tl, tr, br, bl], borderWidth: n | [t, r, b, l], borderColor, opacity,
+ *               shadow: { x, y, blur, color } },
+ *     font:   { family, size, weight, lineHeight, align, color, letterSpacing, decoration: underline|line-through },
+ *     size:   { width: fill|hug|<n>, height: fill|hug|<n>, grow, minWidth, minHeight, maxWidth, maxHeight,
+ *               self: start|center|end|stretch|baseline },
  *     margin: [t, r, b, l],
+ *     position: { top, right, bottom, left },    // present = taken out of the flow, pinned to its parent
  *     untranslated: { <style name>: <count> },   // what the reporter saw but this format has no place for
  *     inferred: [layout|style|font|size],         // groups the reporter could not read
  *     children: [] }
@@ -38,6 +41,10 @@ export function validateTree(tree) {
     const four = (k, v, where = at(k)) => { if (v !== undefined && !(Array.isArray(v) && v.length === 4 && v.every(num))) throw new Error(`${where}: must be four numbers`); };
     four('frame', n.frame);
     four('margin', n.margin);
+    if (n.position !== undefined) {
+      if (!isObject(n.position)) fail('position', 'must be an object');
+      for (const side of ['top', 'right', 'bottom', 'left']) if (n.position[side] !== undefined && !num(n.position[side])) fail(`position.${side}`, 'must be a number');
+    }
     if (n.component !== undefined && !(isObject(n.component) && typeof n.component.name === 'string' && n.component.name && (n.component.props === undefined || isObject(n.component.props)))) fail('component', 'must be { name, props }');
     const group = (k, check) => { if (n[k] === undefined) return; if (!isObject(n[k])) fail(k, 'must be an object'); check(n[k], (f, why) => fail(`${k}.${f}`, why)); };
     const optNum = (o, f, bad, min = 0) => { if (o[f] !== undefined && !(num(o[f]) && o[f] >= min)) bad(f, 'must be a number'); };
@@ -48,14 +55,22 @@ export function validateTree(tree) {
       if (l.padding !== undefined) four('padding', l.padding, at('layout.padding'));
       if (l.wrap !== undefined && typeof l.wrap !== 'boolean') bad('wrap', 'must be true or false');
     });
-    group('style', (s, bad) => { optColor(s, 'background', bad); optColor(s, 'borderColor', bad); optNum(s, 'radius', bad); optNum(s, 'borderWidth', bad); optNum(s, 'opacity', bad); });
+    const numOrFour = (o, f, bad) => { if (o[f] !== undefined && !((num(o[f]) && o[f] >= 0) || (Array.isArray(o[f]) && o[f].length === 4 && o[f].every((v) => num(v) && v >= 0)))) bad(f, 'must be a number or four numbers'); };
+    group('style', (s, bad) => {
+      optColor(s, 'background', bad); optColor(s, 'borderColor', bad); numOrFour(s, 'radius', bad); numOrFour(s, 'borderWidth', bad); optNum(s, 'opacity', bad);
+      if (s.shadow !== undefined && !(isObject(s.shadow) && ['x', 'y', 'blur'].every((k) => num(s.shadow[k])) && typeof s.shadow.color === 'string' && COLOR.test(s.shadow.color))) bad('shadow', 'must be { x, y, blur, color }');
+    });
     group('font', (f, bad) => {
       optNum(f, 'size', bad); optNum(f, 'weight', bad); optNum(f, 'lineHeight', bad); optColor(f, 'color', bad); optIn(f, 'align', ['left', 'center', 'right', 'justify'], bad);
       if (f.family !== undefined && typeof f.family !== 'string') bad('family', 'must be a string');
+      if (f.letterSpacing !== undefined && !num(f.letterSpacing)) bad('letterSpacing', 'must be a number');
+      optIn(f, 'decoration', ['underline', 'line-through'], bad);
     });
     group('size', (s, bad) => {
       for (const f of ['width', 'height']) if (s[f] !== undefined && !(s[f] === 'fill' || s[f] === 'hug' || (num(s[f]) && s[f] >= 0))) bad(f, `"${s[f]}" must be fill, hug or a number`);
       optNum(s, 'grow', bad);
+      for (const f of ['minWidth', 'minHeight', 'maxWidth', 'maxHeight']) optNum(s, f, bad);
+      optIn(s, 'self', ALIGN, bad);
     });
     if (n.untranslated !== undefined && !(isObject(n.untranslated) && Object.values(n.untranslated).every(num))) fail('untranslated', 'must be an object of name → count');
     if (n.inferred !== undefined && !(Array.isArray(n.inferred) && n.inferred.every((g) => TREE_GROUPS.includes(g)))) fail('inferred', `must be a list of ${TREE_GROUPS.join(', ')}`);

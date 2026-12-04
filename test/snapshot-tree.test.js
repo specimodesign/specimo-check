@@ -59,3 +59,15 @@ test('readNativeSnapshots: format 2 with a tree, a bad tree, format 1 and an unk
   assert.match(errors[0], /^b\.specimo\.json: tree: type/);
   assert.match(errors[1], /^d\.specimo\.json: /);
 });
+
+test('found on a real app: position, text details, size limits, per-side borders and corners, shadows', () => {
+  const ok = { type: 'view', position: { top: 0, left: 0, right: 0, bottom: 0 }, style: { radius: [0, 0, 28, 28], borderWidth: [1, 0, 0, 0], borderColor: '#E3E6DF', shadow: { x: 0, y: 10, blur: 24, color: '#14232F1F' } }, size: { minHeight: 52, maxWidth: 420, minWidth: 44, self: 'center' },
+    children: [{ type: 'text', text: 'Create an account', font: { letterSpacing: -0.2, decoration: 'underline' } }, { type: 'input', layout: { padding: [12, 16, 12, 16] } }] };
+  assert.deepEqual(validateTree(ok), { nodes: 3 });
+  const bad = (mutate, reason) => { const t = clone(ok); mutate(t); assert.throws(() => validateTree(t), reason); };
+  bad((t) => { t.position.top = 'auto'; }, /position\.top/);
+  bad((t) => { t.style.radius = [1, 2]; }, /style\.radius/);
+  bad((t) => { t.style.shadow.color = 'black'; }, /style\.shadow/);
+  bad((t) => { t.size.self = 'middle'; }, /size\.self/);
+  bad((t) => { t.children[0].font.decoration = 'blink'; }, /font\.decoration/);
+});

@@ -1,7 +1,7 @@
 {
   "type": "view",
   "component": {
-    "name": "Screen",
+    "name": "EventScreen",
     "props": {}
   },
   "layout": {

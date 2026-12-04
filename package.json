@@ -1,6 +1,6 @@
 {
   "name": "@specimo/check",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "description": "Specimo shipped-UI parity check: renders the approved design and your app in the same browser and reports what differs, element by element.",
   "type": "module",
   "main": "./src/index.js",
@@ -19,7 +19,7 @@
   "license": "MIT",
   "homepage": "https://specimo.design/docs/shipped-parity",
   "scripts": {
-    "test": "node --test --test-timeout=600000 test/*.test.js"
+    "test": "node --test test/*.test.js"
   },
   "peerDependencies": {
     "playwright-core": ">=1.45"
@@ -35,18 +35,6 @@
     "type": "git",
     "url": "git+https://github.com/specimodesign/specimo-check.git"
   },
-  "bugs": {
-    "url": "https://github.com/specimodesign/specimo-check/issues"
-  },
-  "keywords": [
-    "specimo",
-    "design-system",
-    "visual-regression",
-    "ui-parity",
-    "playwright",
-    "ci",
-    "design-tokens"
-  ],
   "publishConfig": {
     "access": "public"
   },
