@@ -9,13 +9,22 @@ import { createRequire } from 'node:module';
 let axeSource;
 const axe = () => (axeSource ??= fs.readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8'));
 
-/** Runs axe in the page; returns [{ rule, impact, help, targets: [selector] }]. */
+/** Runs axe in the page and takes it out again; returns [{ rule, impact, help, targets: [selector] }]. */
 export async function axeViolations(page) {
-  await page.addScriptTag({ content: axe() });
-  return page.evaluate(async () => {
-    const r = await window.axe.run(document, { resultTypes: ['violations'], runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } });
-    return r.violations.map((v) => ({ rule: v.id, impact: v.impact, help: v.help, targets: v.nodes.map((n) => String(n.target?.[0] ?? '')).slice(0, 20) }));
-  });
+  const own = await page.evaluateHandle(() => window.axe);
+  try {
+    await page.addScriptTag({ content: axe() });
+    return await page.evaluate(async () => {
+      const r = await window.axe.run(document, { resultTypes: ['violations'], runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] } });
+      return r.violations.map((v) => ({ rule: v.id, impact: v.impact, help: v.help, targets: v.nodes.map((n) => String(n.target?.[0] ?? '')).slice(0, 20) }));
+    });
+  } finally {
+    // Also when a Content-Security-Policy refused to run it: the tag is in the page then too.
+    await page.evaluate((prev) => {
+      for (const s of document.querySelectorAll('script:not([src])')) if (s.textContent.startsWith('/*! axe v')) s.remove();
+      if (prev) window.axe = prev; else delete window.axe;
+    }, own).catch(() => undefined);
+  }
 }
 
 const SEV = { critical: 'error', serious: 'error', moderate: 'warning', minor: 'info' };

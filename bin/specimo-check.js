@@ -25,7 +25,8 @@ Usage: specimo check [--base-url http://localhost:3000] [--screen key]... [optio
   --version <v>        approved (default) | latest — compare with drafts under review
   --locale <code>      Check in this locale too (repeatable; or check.locales: ["de"] / "all" from Strings)
   --native <platform>  ios | android: compare the snapshots your app's Specimo tests wrote (no --base-url needed)
-  --snapshots <dir>    Where those snapshots are (default specimo-snapshots)
+  --snapshots <dir>    Snapshots to compare: those of --native (default specimo-snapshots), or without --native those
+                       your Playwright tests took with specimoSnapshot(), alone or together with --base-url
   --all                Every approved screen with a route (ignores --affected and check.only; for nightly runs)
   --workers <n>        Scenarios rendered in parallel, each in its own browser context (default: CPUs − 1, max 4)
   --shard <i/n>        Check every n-th screen; shards of one CI run merge into one Specimo run
@@ -214,7 +215,8 @@ const token = opt.token || process.env.SPECIMO_TOKEN || readJson(CRED_FILE)?.[ap
 if (!token) die('no token. Set SPECIMO_TOKEN (a project token from Specimo → Project → Connect agent) or run `specimo login`.');
 const baseURL = opt['base-url'] || process.env.SPECIMO_BASE_URL || check.baseURL;
 if (opt.native && !['ios', 'android'].includes(opt.native)) die('--native takes ios or android');
-if (!baseURL && !opt.native) die('where does your app run? Pass --base-url http://localhost:3000 or set check.baseURL in .specimo.json.');
+const snapshots = opt.native ? undefined : opt.snapshots ?? check.snapshots;
+if (!baseURL && !opt.native && !snapshots) die('where does your app run? Pass --base-url http://localhost:3000 or set check.baseURL in .specimo.json, or pass --snapshots <dir> with what your Playwright tests captured.');
 
 // The token belongs to one project.
 let who;
@@ -256,6 +258,7 @@ const report = await runCheck({
   adapterConfig: check.adapters,
   locales: opt.locale ?? check.locales,
   native: opt.native ? { platform: opt.native, dir: path.resolve(opt.snapshots ?? check.native?.snapshots ?? 'specimo-snapshots') } : undefined,
+  snapshots: snapshots ? path.resolve(snapshots) : undefined,
   localePath: check.localePath,
   bundleCache: opt['bundle-cache'] ?? check.bundleCache,
   viewports: opt.viewport ?? check.viewports,

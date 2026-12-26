@@ -14,11 +14,14 @@ import { selectAffected } from './affected.js';
 import { buildImportGraph } from './graph.js';
 import { nativeA11yFindings } from './native-a11y.js';
 import { estimateFontSize, prepareNativeElements, samplePalettesInPage } from './native-import.js';
+import { readWebSnapshots } from './web-snapshot.js';
 import { readNativeSnapshots, toEngineSnapshot, dominantColorsInPage, firstScreenful } from './native.js';
 import { deltaE } from './compare.js';
 import { renderMarkdown, renderAgentBlock, fixPromptFor } from './report.js';
+import { FREEZE_CSS, settle, capturePage } from './page.js';
+import { screenMarkers, verifyScreen } from './marker.js';
 import { loadAdapter, scenariosOf, makeMock, fixtureFor } from './adapter.js';
-import { axeViolations, a11yFindings, focusWalk, layoutStress, stressFindings } from './a11y.js';
+import { a11yFindings, focusWalk, layoutStress, stressFindings } from './a11y.js';
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 390, height: 844 } };
 export const DEFAULT_CHECKS = {
@@ -40,7 +43,6 @@ export const DEFAULT_CHECKS = {
   drift: { severity: 'warning' },
 };
 const SEVERITY_RANK = { info: 0, warning: 1, error: 2 };
-const FREEZE_CSS = '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';
 
 /** Same key as the API (parity.service fingerprintOf): one finding of one scenario on one design version. */
 export const fingerprintOf = (version, scenario, category, findingId) => `v${version ?? 0}|${[scenario.state, scenario.fixture ?? '', scenario.theme, scenario.viewport, ...(scenario.locale ? [scenario.locale] : [])].join('|')}|${category}|${findingId}`;
@@ -158,29 +160,6 @@ class Api {
   }
 }
 
-async function settle(page, readyTimeout) {
-  await page.waitForLoadState('networkidle', { timeout: readyTimeout }).catch(() => undefined);
-  await page.evaluate(() => document.fonts && document.fonts.ready).catch(() => undefined);
-  if (await page.locator('[data-specimo-ready]').count().catch(() => 0)) await page.locator('[data-specimo-ready]').first().waitFor({ timeout: readyTimeout }).catch(() => undefined);
-  // Layout stable for 300 ms (max 3 s).
-  await page
-    .evaluate(
-      () =>
-        new Promise((resolve) => {
-          let last = '', stableSince = performance.now();
-          const t0 = performance.now();
-          const tick = () => {
-            const h = `${document.documentElement.scrollHeight}x${document.documentElement.scrollWidth}x${document.body ? document.body.innerHTML.length : 0}`;
-            if (h !== last) { last = h; stableSince = performance.now(); }
-            if (performance.now() - stableSince > 300 || performance.now() - t0 > 3000) resolve(undefined);
-            else requestAnimationFrame(tick);
-          };
-          tick();
-        }),
-    )
-    .catch(() => undefined);
-}
-
 function referenceUrl(screen, scenario, bundle) {
   const u = new URL(screen.reference.url);
   u.searchParams.set('state', scenario.state);
@@ -198,7 +177,7 @@ function referenceUrl(screen, scenario, bundle) {
 /**
  * @param {{ api: string, token: string, project: string, baseURL: string, screens?: string[], all?: boolean, viewports?: string[], themes?: string[],
  *   checks?: object, screenConfig?: Record<string, { route?: string, version?: number }>, version?: string, upload?: boolean, outDir?: string,
- *   readyTimeoutMs?: number, chromium?: any, log?: (s: string) => void, env?: Record<string,string|undefined>, userAgent?: string }} o
+ *   snapshots?: string, readyTimeoutMs?: number, chromium?: any, log?: (s: string) => void, env?: Record<string,string|undefined>, userAgent?: string }} o
  */
 export async function runCheck(o) {
   const log = o.log ?? ((s) => process.stdout.write(`${s}\n`));
@@ -373,6 +352,11 @@ export async function runCheck(o) {
   // 2. Which screens: explicit list, else every screen with a route (from Specimo or .specimo.json).
   const routeOf = (s) => cfg[s.key]?.route ?? s.route;
   const explicit = !!o.screens?.length;
+  // DSGN-481: snapshots the team's own Playwright tests wrote. A screen can have a route, snapshots, or both.
+  const web = o.snapshots ? readWebSnapshots(o.snapshots) : { snapshots: [], errors: [], notes: [] };
+  const snapsOf = (s) => web.snapshots.filter((x) => x.screen === s.key);
+  const bySnapshotOnly = (s) => cfg[s.key]?.source === 'snapshot';
+  const byRoute = (s) => !!o.baseURL && !!routeOf(s) && !bySnapshotOnly(s);
   let targets = bundle.screens.filter((s) => (explicit ? o.screens.includes(s.key) : true));
   // DSGN-203: --affected narrows the run to screens the change can have touched, or explains the full run.
   if (o.affected && !explicit) {
@@ -383,19 +367,35 @@ export async function runCheck(o) {
       log(`Import graph: ${graph.files.size} files in ${graph.ms} ms${graph.unresolved.length ? `, ${graph.unresolved.length} unresolved import(s)` : ''}`);
     }
     selection = selectAffected({ ...o.affected, screens: targets, cfg, affectedCfg: acfg, routeOf, graph });
+    // No file can be tied to a screen without a route or paths, so its snapshots are always compared.
+    for (const s of targets) if (selection.mode === 'affected' && !selection.screens[s.key] && snapsOf(s).length && !routeOf(s) && !cfg[s.key]?.paths?.length) selection.screens[s.key] = ['has a snapshot, and no route or paths to tell what affects it'];
     if (selection.mode === 'affected') targets = targets.filter((s) => selection.screens[s.key]);
     log(selection.mode === 'full' ? `Affected screens: checking all, because ${selection.reason}` : `Affected screens: ${Object.keys(selection.screens).length ? Object.entries(selection.screens).map(([k, w]) => `${k} (${w[0]})`).join(', ') : 'none'}${selection.ignored ? ` · ${selection.ignored} changed file(s) can't affect the UI` : ''}`);
   }
+  const jobs = [];
   const leadShard = !o.shard || o.shard.index === 1;
   for (const m of leadShard ? (bundle.missing ?? []) : []) {
     if (!o.screens?.length && m.reason === 'no_approved_version') continue; // drafts are simply not checked yet
     if (o.screens?.length && !o.screens.includes(m.key)) continue; // only report on screens that were asked for
     results.push({ screen: m.key, category: 'coverage', severity: 'warning', findings: [{ severity: 'warning', message: m.reason === 'not_found' ? `Screen "${m.key}" doesn't exist in Specimo` : m.reason === 'no_approved_version' ? `Screen "${m.key}" has no approved version to check against` : `Screen "${m.key}" has no version ${pinned.get(m.key) ?? ''}` }] });
   }
-  for (const s of leadShard ? targets.filter((s) => !routeOf(s)) : []) {
+  if (leadShard) {
+    for (const e of web.errors) infra('*', e);
+    for (const m of web.notes) results.push({ screen: '*', category: 'coverage', severity: 'info', findings: [{ id: '*|snapshot-browsers', severity: 'info', message: m }] });
+    for (const x of web.snapshots) {
+      if (bundle.screens.some((s) => s.key === x.screen) || (explicit && !o.screens.includes(x.screen))) continue;
+      results.push({ screen: x.screen, category: 'coverage', severity: 'warning', findings: [{ id: `${x.screen}|snapshot:${x.file}`, severity: 'warning', message: `${x.file}: screen "${x.screen}" has no approved design in Specimo to compare with` }] });
+    }
+    for (const s of targets) {
+      if (snapsOf(s).length) continue;
+      if (bySnapshotOnly(s)) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: 'warning', findings: [{ id: `${s.key}|snapshot`, severity: 'warning', property: 'snapshot', expected: 'a snapshot', actual: 'none', message: `Screen "${s.key}" is checked by snapshot (check.screens.${s.key}.source), but ${o.snapshots ? 'no test wrote one' : 'no --snapshots folder was given'}, so it wasn't checked` }] });
+      else if (routeOf(s) && !o.baseURL) results.push({ screen: s.key, version: s.version, category: 'coverage', severity: explicit ? 'warning' : 'info', findings: [{ id: `${s.key}|snapshot`, severity: explicit ? 'warning' : 'info', message: `Screen "${s.key}" has no snapshot, and without --base-url its route can't be opened, so it wasn't checked` }] });
+    }
+  }
+  for (const s of leadShard ? targets.filter((s) => !routeOf(s) && !snapsOf(s).length && !bySnapshotOnly(s)) : []) {
     // Asked for explicitly → a warning; otherwise a note (modals and partials often have no route of their own).
     const sev = explicit ? 'warning' : 'info';
-    results.push({ screen: s.key, version: s.version, category: 'coverage', severity: sev, findings: [{ severity: sev, message: `Screen "${s.key}" has no route, so it wasn't checked: set one in Specimo or in .specimo.json → check.screens.${s.key}.route` }] });
+    results.push({ screen: s.key, version: s.version, category: 'coverage', severity: sev, findings: [{ severity: sev, message: `Screen "${s.key}" has no route, so it wasn't checked: set one in Specimo or in .specimo.json → check.screens.${s.key}.route, or capture it in a test with specimoSnapshot()` }] });
   }
   // DSGN-202: design drift — pinned builds stay reproducible, but say when the approved design has moved on.
   // (Run-wide notes come from the first shard only, so merged shard runs don't repeat them.)
@@ -407,7 +407,7 @@ export async function runCheck(o) {
     const sev = ck.drift?.severity ?? 'warning';
     results.push({ screen: s.key, version: s.version, category: 'drift', severity: sev, findings: [{ id: `${s.key}|drift`, severity: sev, property: 'version', expected: `v${s.latestApproved}`, actual: `v${s.version}`, message: `Screen "${s.key}" is pinned to v${s.version}, but v${s.latestApproved} is approved. Update the code to v${s.latestApproved}, then set check.screens.${s.key}.version to ${s.latestApproved} in .specimo.json.` }] });
   }
-  targets = targets.filter((s) => routeOf(s));
+  targets = targets.filter((s) => byRoute(s) || snapsOf(s).length);
   // DSGN-205: --shard i/n takes every n-th screen (sorted by key, so every shard agrees); results merge into one run.
   if (o.shard) {
     const all = [...targets].sort((a, b) => a.key.localeCompare(b.key));
@@ -430,11 +430,26 @@ export async function runCheck(o) {
   try {
     // DSGN-205: build every scenario first (in a stable order), run them on bounded workers sharing one browser,
     // each in its own isolated context, then add the results in that same order so reports never depend on timing.
-    const jobs = [];
     for (const s of targets) {
       const cks = cfg[s.key]?.checks ? effectiveChecks(o.checks ?? {}, bundle.policy?.minimum ?? {}, cfg[s.key].checks) : checks;
       if (cfg[s.key]?.checks) screenOverrides[s.key] = cfg[s.key].checks;
       // DSGN-192: an adapter reproduces the screen's states in the app; without one only the default state is checked.
+      const variantOf = (state, own) => own ?? s.fixtures?.[state] ?? (state === 'empty' ? 'empty' : 'typical');
+      const scenarioOf = (state, own, theme, vpName, vp, locale) => ({ state, ...(s.dataSets?.length ? { fixture: variantOf(state, own) } : {}), theme, viewport: vpName, ...(locale ? { locale } : {}), width: vp.width, height: vp.height });
+      const captured = new Set();
+      for (const x of snapsOf(s)) {
+        if (!(s.states ?? ['default']).includes(x.state)) {
+          results.push({ screen: s.key, version: s.version, category: 'coverage', severity: 'warning', findings: [{ id: `${s.key}|snapshot:${x.state}`, severity: 'warning', message: `${x.file} shows state "${x.state}", but the design has no such state (it has ${(s.states ?? ['default']).join(', ')}); it wasn't checked` }] });
+          continue;
+        }
+        const vp = { width: x.width, height: x.height };
+        const vpName = Object.keys(VIEWPORTS).find((k) => VIEWPORTS[k].width === vp.width && VIEWPORTS[k].height === vp.height) ?? `web-${vp.width}x${vp.height}`;
+        // The same scenario as a route's, so accepted differences keep applying when a screen moves to snapshots.
+        const scenario = scenarioOf(x.state, x.fixture, x.theme, vpName, vp, x.locale);
+        captured.add(fingerprintOf(0, scenario, '', ''));
+        jobs.push({ s, cks, sc: { state: x.state, run: null }, variant: variantOf(x.state, x.fixture), vpName, vp, theme: x.theme, locale: x.locale ?? null, scenario, taken: x });
+      }
+      if (!byRoute(s)) continue;
       let scenarios = [{ state: 'default', run: null }];
       const adapterFile = cfg[s.key]?.adapter;
       if (adapterFile) {
@@ -451,34 +466,30 @@ export async function runCheck(o) {
         }
       }
       for (const sc of scenarios) {
-        const variant = sc.fixture ?? s.fixtures?.[sc.state] ?? (sc.state === 'empty' ? 'empty' : 'typical');
-        for (const vpName of viewports) for (const theme of themes) for (const locale of locales) jobs.push({ s, cks, sc, variant, vpName, theme, locale });
+        for (const vpName of viewports) for (const theme of themes) for (const locale of locales) {
+          const vp = VIEWPORTS[vpName];
+          const scenario = scenarioOf(sc.state, sc.fixture, theme, vpName, vp, locale);
+          // A snapshot of the same scenario wins: the team chose how to reach it.
+          if (!captured.has(fingerprintOf(0, scenario, '', ''))) jobs.push({ s, cks, sc, variant: variantOf(sc.state, sc.fixture), vpName, vp, theme, locale, scenario });
+        }
       }
     }
-    const runJob = async ({ s, cks, sc, variant, vpName, theme, locale }, out) => {
-      const vp = VIEWPORTS[vpName];
-      const scenario = { state: sc.state, ...(s.dataSets?.length ? { fixture: variant } : {}), theme, viewport: vpName, ...(locale ? { locale } : {}), width: vp.width, height: vp.height };
+    const runJob = async ({ s, cks, sc, variant, vp, theme, locale, scenario, taken }, out) => {
       // DSGN-220: per-locale runs give the app the locale through the browser and Accept-Language (or a route prefix).
-      const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, locale: locale ?? 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light', ...(locale ? { extraHTTPHeaders: { 'accept-language': locale } } : {}) });
+      const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: taken?.scale ?? 1, locale: locale ?? 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce', colorScheme: theme === 'dark' ? 'dark' : 'light', ...(locale ? { extraHTTPHeaders: { 'accept-language': locale } } : {}) });
       try {
         const capture = async (page, holding) => {
-          // Overlays that are not part of the screen (cookie banners, chat widgets) are taken out of both sides, the
-          // same way `specimo import screens --hide` leaves them out of the capture.
-          const hidden = (o.hide ?? []).filter((x) => typeof x === 'string' && x.trim() && !/[{}<>]/.test(x));
-          await page.addStyleTag({ content: `${FREEZE_CSS}${hidden.map((x) => `${x}{display:none!important}`).join('')}` }).catch(() => undefined);
-          // A held request (loading state) never lets the network go idle; don't wait for it.
-          await settle(page, holding ? 500 : readyTimeout);
-          const snap = await page.evaluate(collectInPage, { tokenVars });
-          const png = await fullPageShot(page, vp.width);
-          const axe = cks.accessibility.severity === 'off' ? [] : await axeViolations(page).catch(() => []);
+          // A held request (loading state) never lets the network go idle; don't wait for it. --hide leaves overlays out
+          // of both sides, the same way `specimo import screens --hide` leaves them out of the capture.
+          const shot = await capturePage(page, { width: vp.width, tokenVars, hide: [...(o.hide ?? []), ...(taken?.hide ?? [])], axe: cks.accessibility.severity !== 'off', settleMs: holding ? 500 : readyTimeout });
           // DSGN-219: stress passes (opt-in: checks.accessibility.stress = true or ["focus","text","rtl"]). They run last:
           // text and RTL change the page, so the snapshot and screenshot above are taken first.
-          const want = cks.accessibility.severity === 'off' ? [] : cks.accessibility.stress === true ? ['focus', 'text', 'rtl'] : Array.isArray(cks.accessibility.stress) ? cks.accessibility.stress : [];
+          const want = taken || cks.accessibility.severity === 'off' ? [] : cks.accessibility.stress === true ? ['focus', 'text', 'rtl'] : Array.isArray(cks.accessibility.stress) ? cks.accessibility.stress : [];
           const stress = {};
           if (want.includes('focus')) stress.focus = await focusWalk(page).catch(() => null);
           if (want.includes('rtl')) stress.rtl = await layoutStress(page, { rtl: true }).catch(() => null);
           if (want.includes('text')) stress.text = await layoutStress(page, { textScale: 2, rtl: false }).catch(() => null);
-          return { snap, png, axe, stress };
+          return { ...shot, stress };
         };
         const shoot = async (url, what) => {
           const page = await ctx.newPage();
@@ -493,7 +504,7 @@ export async function runCheck(o) {
           const page = await ctx.newPage();
           page.setDefaultTimeout(readyTimeout * 3);
           const mock = makeMock(page);
-          let held = false;
+          let held = false, asked = null;
           const hold = mock.hold;
           mock.hold = (pattern) => { held = true; return hold(pattern); };
           const goto = async (p = routeOf(s)) => {
@@ -501,6 +512,7 @@ export async function runCheck(o) {
             const target = new URL(localized, o.baseURL).toString();
             const res = await page.goto(target, { waitUntil: 'load', timeout: readyTimeout * 3 });
             if (res && res.status() >= 400) throw new Error(`${target} answered HTTP ${res.status()}`);
+            asked = target;
             return res;
           };
           // DSGN-221: in adapter scenarios, the app's own API calls that no mock handled are listed (or blocked in strict
@@ -524,7 +536,12 @@ export async function runCheck(o) {
             if (sc.run) await sc.run({ page, goto, mock, fixture: fixtureFor(bundle.data, variant), ready: (sel) => page.locator(sel).first().waitFor({ timeout: readyTimeout }), baseURL: o.baseURL, route: routeOf(s), scenario });
             else await goto();
             if (page.url() === 'about:blank') throw new Error('the scenario never opened a page (call goto())');
-            return { ...(await capture(page, held)), unmocked };
+            const shot = await capture(page, held);
+            // DSGN-480: compare only what is the right screen. An adapter may click on from the route: then the marker
+            // decides, and moving to another path isn't a redirect.
+            const landed = page.url();
+            const at = verifyScreen({ key: s.key, markers: await screenMarkers(page), asked: sc.run ? landed : asked, landed, locales: (bundle.locales ?? []).map((l) => l.locale) });
+            return { ...shot, at, unmocked };
           } finally {
             mock.release();
             await page.close().catch(() => undefined);
@@ -538,9 +555,14 @@ export async function runCheck(o) {
           return;
         }
         try {
-          impl = await shootApp();
+          // Only the project's own token variables count, as on a page the runner opened itself.
+          impl = taken ? { snap: { page: taken.page, elements: taken.elements, tokens: Object.fromEntries(tokenVars.filter((v) => taken.tokens[v]).map((v) => [v, taken.tokens[v]])) }, png: taken.png, axe: taken.axe, stress: {}, at: { status: 'ok' } } : await shootApp();
         } catch (e) {
           out.push(infraResult(s.key, sc.run ? `The "${sc.state}" scenario failed: ${e.message.split('\n')[0]}` : `Couldn't load the app at ${new URL(routeOf(s), o.baseURL)}: ${e.message.split('\n')[0]}`, scenario));
+          return;
+        }
+        if (impl.at.status === 'wrong') {
+          out.push(infraResult(s.key, impl.at.message, scenario));
           return;
         }
         (testedStates[s.key] ??= new Set()).add(sc.state);
@@ -562,10 +584,11 @@ export async function runCheck(o) {
           if (tf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'tokens', severity: worstSeverity(tf), findings: tf });
         }
         if (cks.accessibility.severity !== 'off') {
-          const af = applyWaivers(applyPolicy([...a11yFindings(s.key, impl.axe, design.axe, cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), ...stressFindings(s.key, design.stress ?? {}, impl.stress ?? {})], cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
+          const af = applyWaivers(applyPolicy([...a11yFindings(s.key, impl.axe ?? [], design.axe ?? [], cmp.findings.filter((f) => f.category === 'a11y').map(({ category: _c, ...f }) => f)), ...stressFindings(s.key, design.stress ?? {}, impl.stress ?? {})], cks.accessibility.severity), bundle.waivers, s.key, s.version, scenario, 'a11y');
           if (af.length) out.push({ screen: s.key, version: s.version, scenario, category: 'a11y', severity: worstSeverity(af), findings: af.slice(0, 200) });
         }
-        if (px.mismatchRatio > cks.parity.maxDiffRatio) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
+        // Another browser engine draws text differently everywhere, so there the pixel diff is evidence, not a finding.
+        if (px.mismatchRatio > cks.parity.maxDiffRatio && (!taken || taken.engine === 'chromium')) visualFindings.push({ id: `${s.key}|pixels`, element: 'page', property: 'pixels', expected: `≤ ${cks.parity.maxDiffRatio * 100}%`, actual: `${Math.round(px.mismatchRatio * 1000) / 10}%`, severity: 'warning', message: `${Math.round(px.mismatchRatio * 1000) / 10}% of pixels differ (allowed ${cks.parity.maxDiffRatio * 100}%)${px.sizes ? `; page height ${px.sizes.impl[1]}px vs design ${px.sizes.design[1]}px` : ''}` });
         const compCtx = { components: o.componentConfig, base: o.checks ?? {}, minimum: bundle.policy?.minimum ?? {}, screen: cfg[s.key]?.checks };
         const vf = applyWaivers(applyComponentPolicy(visualFindings, 'parity', cks.parity.severity, compCtx), bundle.waivers, s.key, s.version, scenario, 'visual');
         if (cks.parity.severity !== 'off') {
@@ -573,7 +596,11 @@ export async function runCheck(o) {
           out.at(-1).images = { expected: design.png, actual: impl.png, diff: px.diff };
         }
         const idHints = cmp.findings.filter((f) => f.property === 'specimo-id');
-        const cf = applyPolicy(idHints.map((f) => ({ ...f, severity: 'info' })), cks.coverage.severity);
+        const cf = applyPolicy([
+          ...(impl.at.status === 'ok' ? [] : [{ id: `${s.key}|screen`, element: 'page', property: 'screen', expected: s.key, actual: impl.at.status === 'redirected' ? 'redirected' : 'not marked', severity: impl.at.status === 'redirected' ? 'warning' : 'info', message: impl.at.message }]),
+          ...(impl.axe ? [] : [{ id: `${s.key}|axe`, element: 'page', property: 'accessibility', expected: 'checked', actual: 'not checked', severity: 'warning', message: "The accessibility check couldn't run on this page (a Content-Security-Policy that blocks inline scripts, or a test that paused the clock?), so its problems are not listed" }]),
+          ...idHints.map((f) => ({ ...f, severity: 'info' })),
+        ], cks.coverage.severity);
         if (cf.length) out.push({ screen: s.key, version: s.version, scenario, category: 'coverage', severity: worstSeverity(cf), findings: cf.slice(0, 200) });
       } finally {
         await ctx.close().catch(() => undefined);
@@ -612,8 +639,8 @@ export async function runCheck(o) {
     if (!screens.length || !(!o.shard || o.shard.index === 1)) return;
     const hasDark = (bundle.modes ?? []).some((c) => c.modes?.includes('dark'));
     const tf = [];
-    if (hasDark && !themes.includes('dark')) tf.push({ id: '*|theme:dark', property: 'theme', expected: 'dark checked', actual: 'not checked', severity: 'warning', message: 'The design has a dark theme, but only the light theme was checked: add "dark" to check.themes' });
-    if (!viewports.includes('mobile') && !viewports.includes('tablet')) tf.push({ id: '*|viewport:mobile', property: 'viewport', expected: 'mobile checked', actual: 'not checked', severity: 'info', message: 'Only desktop width was checked: add "mobile" to check.viewports to catch small-screen layouts' });
+    if (hasDark && !jobs.some((j) => j.theme === 'dark')) tf.push({ id: '*|theme:dark', property: 'theme', expected: 'dark checked', actual: 'not checked', severity: 'warning', message: 'The design has a dark theme, but only the light theme was checked: add "dark" to check.themes' });
+    if (jobs.length && !jobs.some((j) => j.vp.width < 1024)) tf.push({ id: '*|viewport:mobile', property: 'viewport', expected: 'mobile checked', actual: 'not checked', severity: 'info', message: 'Only desktop width was checked: add "mobile" to check.viewports to catch small-screen layouts' });
     const pf = applyPolicy(tf, checks.themes.severity);
     if (pf.length) results.push({ screen: '*', category: 'coverage', severity: worstSeverity(pf), findings: pf });
   }
@@ -649,7 +676,7 @@ export async function runCheck(o) {
       fs.mkdirSync(o.outDir, { recursive: true });
       fs.writeFileSync(path.join(o.outDir, 'report.json'), JSON.stringify(report, null, 2));
       fs.writeFileSync(path.join(o.outDir, 'report.md'), md);
-      for (const [i, imgs] of images) for (const [kind, buf] of Object.entries(imgs)) fs.writeFileSync(path.join(o.outDir, `${results[i].screen}-${results[i].scenario.viewport}-${results[i].scenario.theme}${results[i].scenario.locale ? `-${results[i].scenario.locale}` : ''}-${kind}.png`), buf);
+      for (const [i, imgs] of images) for (const [kind, buf] of Object.entries(imgs)) fs.writeFileSync(path.join(o.outDir, `${results[i].screen}${results[i].scenario.state === 'default' ? '' : `-${results[i].scenario.state}`}-${results[i].scenario.viewport}-${results[i].scenario.theme}${results[i].scenario.locale ? `-${results[i].scenario.locale}` : ''}-${kind}.png`), buf);
     }
     const summaryFile = (o.env ?? process.env).GITHUB_STEP_SUMMARY;
     if (summaryFile) fs.appendFileSync(summaryFile, `${md}\n`);

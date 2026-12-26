@@ -44,7 +44,7 @@ const project = (files = {}) => {
 };
 const run = (cwd, args) => new Promise((resolve) => {
   requests = [];
-  execFile(process.execPath, [BIN, ...args], { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: cwd, SPECIMO_API: api, SPECIMO_TOKEN: 'spm_test' }, timeout: 60_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
+  execFile(process.execPath, [BIN, ...args], { cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH, XDG_CONFIG_HOME: cwd, SPECIMO_API: api, SPECIMO_TOKEN: 'spm_test' }, timeout: 60_000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }));
 });
 const snapshot = { format: 1, platform: 'ios', screen: 'login', state: 'default', theme: 'light', width: 390, height: 700, elements: [{ id: 'login-submit', role: 'button', label: 'Sign in', frame: [16, 190, 358, 48] }, { id: 'skip@button:ghost', role: 'button', label: 'Skip', frame: [16, 260, 358, 48] }] };
 const file = {

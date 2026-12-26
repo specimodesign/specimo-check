@@ -14,12 +14,12 @@ import { applyPolicy, exitCodeFor, gitContext } from '../src/run.js';
 const BIN = fileURLToPath(new URL('../bin/specimo-check.js', import.meta.url));
 const DESIGN = `<!doctype html><html lang="en"><title>Checkout</title><style>:root{--space-4:16px;--brand:#5b4cff}body{margin:0;font:16px/24px Arial}main{padding:24px}
 .pay{padding:var(--space-4);background:var(--brand);color:#fff;border:0;border-radius:8px}</style>
-<main><h1 data-specimo-id="title">Checkout</h1><button class="pay" data-specimo-id="pay">Pay now</button></main>`;
+<main data-specimo-screen="checkout"><h1 data-specimo-id="title">Checkout</h1><button class="pay" data-specimo-id="pay">Pay now</button></main>`;
 
 const CART_CSS = '<style>body{margin:0;font:16px/24px Arial}main{padding:24px}li{padding:8px}p{color:#555}</style>';
 const cartPage = (state, data) => `<!doctype html><html lang="en"><title>Cart</title>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1>${state === 'empty' ? '<p>Your cart is empty.</p>' : state === 'loading' ? '<p>Loading…</p>' : data === 'many' ? '<ul><li>A</li><li>B</li><li>C</li><li>D</li></ul>' : '<ul><li>Apple</li><li>Pear</li></ul>'}</main>`;
 // The "real app": renders from /api/cart, which only the adapter's mocks can answer.
-const CART_APP = `<!doctype html><html lang="en"><title>Cart</title>${CART_CSS}<main><h1 data-specimo-id="title">Cart</h1><p id="s">Loading…</p></main><script>
+const CART_APP = `<!doctype html><html lang="en"><title>Cart</title>${CART_CSS}<main data-specimo-screen="cart"><h1 data-specimo-id="title">Cart</h1><p id="s">Loading…</p></main><script>
 fetch('/api/cart').then(r => r.json()).then(d => { const m = document.querySelector('main'); document.getElementById('s').remove();
   if (!d.items) { m.insertAdjacentHTML('beforeend', '<p>Could not load.</p>'); return; }
   m.insertAdjacentHTML('beforeend', d.items.length ? '<ul>' + d.items.map(i => '<li>' + i.name + '</li>').join('') + '</ul>' : '<p>Your cart is empty.</p>'); });
@@ -666,6 +666,26 @@ test('native snapshot mapping: switch is a checkbox, labels name elements, dupli
   assert.equal(e[0].role, 'checkbox');
   assert.equal(e[1].name, 'Email');
   assert.deepEqual([e[2].role, e[2].name, e[2].text], [null, 'Hello', 'Hello']);
+});
+
+test('DSGN-481: the command compares what a Playwright test captured, without --base-url; `check.snapshots` works too', async () => {
+  appHtml = DESIGN.replace(/<button[^]*?<\/button>/, '');
+  const { chromium } = await import('playwright-core');
+  // The path people import, so the package's exports are covered.
+  const { specimoSnapshot } = await import('@specimo/check/playwright');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'specimo-snaps-'));
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${appUrl}/checkout`);
+  await specimoSnapshot(page, { screen: 'checkout', dir });
+  await browser.close();
+  const strict = { checks: { parity: { severity: 'error' } } };
+  let r = await run(['--snapshots', dir], { config: { check: strict } });
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.out, /button “Pay now” \[pay\] is in the design but not in the implementation/);
+  assert.equal(uploads.length, 3, 'expected, actual and diff');
+  r = await run([], { config: { check: { ...strict, snapshots: dir } } });
+  assert.equal(r.code, 1, r.out + r.err);
 });
 
 test('--hide leaves an overlay out of the comparison (a cookie banner the capture left out)', async () => {

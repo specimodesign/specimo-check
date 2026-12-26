@@ -108,5 +108,6 @@ export async function fullPageShot(page, width, maxHeight = 16000) {
   const h = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)).catch(() => 0);
   const vh = page.viewportSize()?.height ?? 900;
   // fullPage so content below the fold is captured; clip caps the height of endless pages.
-  return page.screenshot({ type: 'png', animations: 'disabled', fullPage: true, clip: { x: 0, y: 0, width, height: Math.min(Math.max(h, vh), maxHeight) } });
+  // scale css: one image pixel per CSS pixel, also for a page captured at a device scale of 2 or 3.
+  return page.screenshot({ type: 'png', scale: 'css', animations: 'disabled', fullPage: true, clip: { x: 0, y: 0, width, height: Math.min(Math.max(h, vh), maxHeight) } });
 }

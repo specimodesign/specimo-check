@@ -33,4 +33,20 @@ SPECIMO_TOKEN=adp_… npx specimo-check --base-url http://localhost:3000
 }
 ```
 
-Add `data-specimo-id` attributes (Specimo's code export does) so elements match reliably.
+Add `data-specimo-id` attributes (Specimo's code export does) so elements match reliably, and
+`data-specimo-screen="<key>"` on each screen's root element, so a route that shows another screen is never compared.
+
+## Screens that are hard to reach by route
+
+Capture them in your own Playwright tests, after your login, mocks and clicks:
+
+```ts
+import { specimoSnapshot } from '@specimo/check/playwright';
+
+await specimoSnapshot(page, { screen: 'checkout', state: 'empty' });
+```
+
+```bash
+npx playwright test
+npx specimo-check --snapshots specimo-snapshots   # add --base-url to check routes in the same run
+```
